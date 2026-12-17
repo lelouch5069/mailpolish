@@ -32,6 +32,12 @@ namespace MailPolishDesktop
         private bool _checkBusy = false;
 
         // 专业改写
+        private Border _rwCtrlFullPanel;
+        private Border _rwCtrlCompactBar;
+        private TextBlock _rwCompactSummary;
+        private Button _rwCompactScopeBtn;
+        private Button _rwCompactToggleBtn;
+        private bool _rwCtrlExpanded = true;
         private Button _rwScopePill;
         private bool _rwPreferWhole = true;
         private WrapPanel _dirChipsPanel;
@@ -43,11 +49,13 @@ namespace MailPolishDesktop
         private Button _btnGenerate;
         private StackPanel _rwResultsPanel;
         private RewriteResult _lastRewrite;
+        private int _activeVersionIdx = 0;
         private string _lastRewriteSource = "";
         private bool _lastRewriteFromChinese = false;
         private readonly HashSet<int> _diffShownIdx = new HashSet<int>();
         private List<string> _avoidHistory = new List<string>();
         private bool _rwBusy = false;
+        private bool _anchorRightAligned = false;
 
         // 中文直写
         private TextBox _cnInputBox;
@@ -74,8 +82,8 @@ namespace MailPolishDesktop
             _theme = theme;
             _bridge = bridge;
 
-            Width = 436;
-            MaxHeight = 660;
+            Width = 408;
+            MaxHeight = 640;
             SizeToContent = SizeToContent.Height;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
@@ -100,22 +108,61 @@ namespace MailPolishDesktop
                     _bridge.RefocusLastOutlook();
                     return;
                 }
-                if ((Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt
-                    && (_activeTab == "rewrite" || _activeTab == "chinese")
-                    && _lastRewrite != null && _lastRewrite.Versions.Count > 0)
+
+                bool hasRewrite = (_activeTab == "rewrite" || _activeTab == "chinese")
+                    && _lastRewrite != null && _lastRewrite.Versions.Count > 0
+                    && ((_activeTab == "chinese") == _lastRewriteFromChinese);
+
+                if (hasRewrite)
                 {
+                    bool altDown = (Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt;
+                    bool ctrlDown = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
                     Key k = (e.Key == Key.System) ? e.SystemKey : e.Key;
-                    int pick = -1;
-                    if (k == Key.D1 || k == Key.NumPad1) pick = 0;
-                    else if (k == Key.D2 || k == Key.NumPad2) pick = 1;
-                    else if (k == Key.D3 || k == Key.NumPad3) pick = 2;
-                    if (pick >= 0 && pick < _lastRewrite.Versions.Count)
+
+                    // Alt+1/2/3 或 Ctrl+1/2/3：瞬间切换版本标签
+                    if (altDown || ctrlDown)
                     {
-                        e.Handled = true;
-                        var chosen = _lastRewrite.Versions[pick];
-                        RunReplaceSafely(() => _lastRewriteFromChinese
-                            ? _bridge.InsertAtCursor(chosen.Text)
-                            : _bridge.ReplaceSelectionOrDraft(chosen.Text, _rwPreferWhole));
+                        int pick = -1;
+                        if (k == Key.D1 || k == Key.NumPad1) pick = 0;
+                        else if (k == Key.D2 || k == Key.NumPad2) pick = 1;
+                        else if (k == Key.D3 || k == Key.NumPad3) pick = 2;
+                        if (pick >= 0 && pick < _lastRewrite.Versions.Count)
+                        {
+                            e.Handled = true;
+                            _activeVersionIdx = pick;
+                            RenderRewriteResults(_lastRewriteFromChinese ? _cnResultsPanel : _rwResultsPanel, _lastRewrite);
+                            return;
+                        }
+                        // Alt+Enter（或非中文输入框内的 Ctrl+Enter）：直接应用当前选中版本
+                        if (k == Key.Enter && (altDown || (ctrlDown && !(Keyboard.FocusedElement is TextBox && Keyboard.FocusedElement == _cnInputBox))))
+                        {
+                            e.Handled = true;
+                            int idx = Math.Max(0, Math.Min(_activeVersionIdx, _lastRewrite.Versions.Count - 1));
+                            var chosen = _lastRewrite.Versions[idx];
+                            RunReplaceSafely(() => _lastRewriteFromChinese
+                                ? _bridge.InsertAtCursor(chosen.Text)
+                                : _bridge.ReplaceSelectionOrDraft(chosen.Text, _rwPreferWhole));
+                            return;
+                        }
+                    }
+
+                    // 未聚焦文本输入框时，左右方向键也可快速切换版本
+                    if (!(Keyboard.FocusedElement is TextBox) && _lastRewrite.Versions.Count > 1)
+                    {
+                        if (e.Key == Key.Left)
+                        {
+                            e.Handled = true;
+                            _activeVersionIdx = (_activeVersionIdx - 1 + _lastRewrite.Versions.Count) % _lastRewrite.Versions.Count;
+                            RenderRewriteResults(_lastRewriteFromChinese ? _cnResultsPanel : _rwResultsPanel, _lastRewrite);
+                            return;
+                        }
+                        if (e.Key == Key.Right)
+                        {
+                            e.Handled = true;
+                            _activeVersionIdx = (_activeVersionIdx + 1) % _lastRewrite.Versions.Count;
+                            RenderRewriteResults(_lastRewriteFromChinese ? _cnResultsPanel : _rwResultsPanel, _lastRewrite);
+                            return;
+                        }
                     }
                 }
             };
@@ -138,12 +185,14 @@ namespace MailPolishDesktop
             UpdateFooterStatus("");
         }
 
-        public void ShowDemoRewrite(string source, RewriteResult demo)
+        public void ShowDemoRewrite(string source, RewriteResult demo, bool collapsedControls = true)
         {
             _lastRewriteSource = source;
             _lastRewriteFromChinese = false;
             _lastRewrite = demo;
+            _activeVersionIdx = 0;
             _diffShownIdx.Clear();
+            SetRewriteControlsExpanded(!collapsedControls);
             RenderRewriteResults(_rwResultsPanel, demo);
         }
 
@@ -171,6 +220,7 @@ namespace MailPolishDesktop
             StyleTabButton(_tabRewriteBtn, tab == "rewrite");
             StyleTabButton(_tabChineseBtn, tab == "chinese");
             RefreshSourceHint();
+            AdaptWindowToContent();
             if (tab == "chinese" && _cnInputBox != null) _cnInputBox.Focus();
         }
 
@@ -178,27 +228,61 @@ namespace MailPolishDesktop
         {
             if (_rwScopePill == null) return;
             var snap = _bridge.LastSnapshot;
+            string label;
+            string tip;
+            bool enabled;
             if (snap == null || !snap.IsCompose)
             {
-                _rwScopePill.Content = "未连接 Outlook";
-                _rwScopePill.IsEnabled = false;
-                return;
-            }
-            bool hasSel = !string.IsNullOrWhiteSpace(snap.SelectedText);
-            if (!hasSel) _rwPreferWhole = true;
-            _rwScopePill.IsEnabled = hasSel;
-            if (hasSel && !_rwPreferWhole)
-            {
-                int wc = WordCount(snap.SelectedText);
-                _rwScopePill.Content = "选区 · " + wc + "词";
-                _rwScopePill.ToolTip = "当前改写选中文字（点击可切换整封正文）";
+                label = "未连接 Outlook";
+                tip = "请先在 Outlook 打开新建或回复窗口";
+                enabled = false;
             }
             else
             {
-                int wc = WordCount(snap.BodyNoSignature);
-                _rwScopePill.Content = "正文 · " + wc + "词";
-                _rwScopePill.ToolTip = hasSel ? "当前改写整封正文（点击可切回选区）" : "自动保留签名与历史邮件";
+                bool hasSel = !string.IsNullOrWhiteSpace(snap.SelectedText);
+                if (!hasSel) _rwPreferWhole = true;
+                enabled = hasSel;
+                if (hasSel && !_rwPreferWhole)
+                {
+                    int wc = WordCount(snap.SelectedText);
+                    label = "选区 · " + wc + "词";
+                    tip = "当前改写选中文字（点击可切换整封正文）";
+                }
+                else
+                {
+                    int wc = WordCount(snap.BodyNoSignature);
+                    label = "正文 · " + wc + "词";
+                    tip = hasSel ? "当前改写整封正文（点击可切回选区）" : "自动保留签名、分割线与历史邮件";
+                }
             }
+            _rwScopePill.Content = label;
+            _rwScopePill.ToolTip = tip;
+            _rwScopePill.IsEnabled = enabled;
+            if (_rwCompactScopeBtn != null)
+            {
+                _rwCompactScopeBtn.Content = label;
+                _rwCompactScopeBtn.ToolTip = tip;
+                _rwCompactScopeBtn.IsEnabled = enabled;
+            }
+            UpdateCompactSummary();
+        }
+
+        private void UpdateCompactSummary()
+        {
+            if (_rwCompactSummary == null) return;
+            string dirLabel = _settings.LastDirection == "multi" ? "多方向" : AiClient.GetDirection(_settings.LastDirection).Label;
+            string scLabel = AiClient.GetScenario(_settings.LastScenario).Label;
+            _rwCompactSummary.Text = dirLabel + " · " + scLabel;
+        }
+
+        private void SetRewriteControlsExpanded(bool expanded)
+        {
+            _rwCtrlExpanded = expanded;
+            if (_rwCtrlFullPanel != null) _rwCtrlFullPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            if (_rwCtrlCompactBar != null) _rwCtrlCompactBar.Visibility = expanded ? Visibility.Collapsed : Visibility.Visible;
+            if (_rwCompactToggleBtn != null) _rwCompactToggleBtn.Content = expanded ? "收起 ▴" : "调参 ▾";
+            UpdateCompactSummary();
+            AdaptWindowToContent();
         }
 
         private static int WordCount(string s)
@@ -315,6 +399,7 @@ namespace MailPolishDesktop
 
             Left = left;
             Top = top;
+            _anchorRightAligned = false;
             if (_pointerArrow != null) _pointerArrow.Visibility = Visibility.Collapsed;
         }
 
@@ -362,7 +447,115 @@ namespace MailPolishDesktop
 
             Left = left;
             Top = top;
+            _anchorRightAligned = inUpperHalf;
             if (_pointerArrow != null) _pointerArrow.Visibility = arrowRight ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        /// <summary>
+        /// 按当前内容多少自适应调节窗口宽度与高度，并自动贴紧屏幕工作区避免底部裁切或多余留白
+        /// </summary>
+        private void AdaptWindowToContent()
+        {
+            double scale = ThemeColors.GetDpiScale(this);
+            double refX = double.IsNaN(Left) ? 600 : (Left + (ActualWidth > 40 ? ActualWidth * 0.5 : Width * 0.5)) * scale;
+            double refY = double.IsNaN(Top) ? 300 : (Top + 60) * scale;
+            var scr = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)refX, (int)refY));
+            double waL = scr.WorkingArea.Left / scale;
+            double waT = scr.WorkingArea.Top / scale;
+            double waR = scr.WorkingArea.Right / scale;
+            double waB = scr.WorkingArea.Bottom / scale;
+            double waH = Math.Max(360, waB - waT);
+            double waW = Math.Max(460, waR - waL);
+
+            double maxWinH = Math.Min(640, Math.Max(300, waH * 0.78));
+            MaxHeight = maxWinH;
+            if (_mainScroll != null) _mainScroll.MaxHeight = Math.Max(180, maxWinH - 96);
+
+            double targetW = 408;
+            if (_activeTab == "rewrite")
+            {
+                if (_rwCtrlExpanded && (_lastRewrite == null || _lastRewriteFromChinese || _lastRewrite.Versions.Count == 0))
+                {
+                    targetW = 420;
+                }
+                else if (_lastRewrite != null && !_lastRewriteFromChinese && _lastRewrite.Versions.Count > 0)
+                {
+                    int idx = Math.Max(0, Math.Min(_activeVersionIdx, _lastRewrite.Versions.Count - 1));
+                    string txt = _lastRewrite.Versions[idx].Text ?? "";
+                    int lines = txt.Split('\n').Length;
+                    int len = txt.Length;
+                    if (len > 340 || lines >= 5) targetW = 512;
+                    else if (len > 150 || lines >= 3) targetW = 452;
+                    else targetW = _rwCtrlExpanded ? 424 : 408;
+                }
+                else if (_rwCtrlExpanded)
+                {
+                    targetW = 424;
+                }
+            }
+            else if (_activeTab == "chinese")
+            {
+                if (_lastRewrite != null && _lastRewriteFromChinese && _lastRewrite.Versions.Count > 0)
+                {
+                    int idx = Math.Max(0, Math.Min(_activeVersionIdx, _lastRewrite.Versions.Count - 1));
+                    string txt = _lastRewrite.Versions[idx].Text ?? "";
+                    targetW = (txt.Length > 340 || txt.Split('\n').Length >= 5) ? 512 : (txt.Length > 150 ? 452 : 412);
+                }
+                else
+                {
+                    targetW = 408;
+                }
+            }
+            else if (_activeTab == "check")
+            {
+                if (_checkCards.Count > 0 && _checkIndex < _checkCards.Count)
+                {
+                    int len = (_checkCards[_checkIndex].Original ?? "").Length;
+                    targetW = len > 240 ? 480 : (len > 130 ? 436 : 400);
+                }
+                else
+                {
+                    targetW = 392;
+                }
+            }
+
+            targetW = Math.Min(targetW, waW - 24);
+            double prevW = ActualWidth > 50 ? ActualWidth : Width;
+            if (Math.Abs(Width - targetW) > 1)
+            {
+                double prevRight = Left + prevW;
+                Width = targetW;
+                if (_anchorRightAligned && !double.IsNaN(prevRight) && IsVisible)
+                    Left = Math.Max(waL + 8, Math.Min(waR - targetW - 8, prevRight - targetW));
+            }
+
+            // 重新确保高度按内容自适应收放（防止 DragMove 后 WPF 锁定旧高度）
+            SizeToContent = SizeToContent.Height;
+            InvalidateMeasure();
+
+            if (IsVisible)
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        UpdateLayout();
+                        double curW = ActualWidth > 50 ? ActualWidth : Width;
+                        double curH = ActualHeight > 40 ? ActualHeight : 240;
+                        if (!double.IsNaN(Left))
+                        {
+                            if (Left + curW > waR - 8) Left = Math.Max(waL + 8, waR - curW - 8);
+                            if (Left < waL + 8) Left = waL + 8;
+                        }
+                        if (!double.IsNaN(Top))
+                        {
+                            if (Top + curH > waB - 8) Top = Math.Max(waT + 8, waB - curH - 8);
+                            if (Top < waT + 8) Top = waT + 8;
+                        }
+                    }
+                    catch { }
+                }), System.Windows.Threading.DispatcherPriority.Loaded);
+            }
         }
 
         // ---------------------------------------------------------------------
@@ -411,7 +604,7 @@ namespace MailPolishDesktop
                 CornerRadius = new CornerRadius(14, 14, 0, 0),
                 Padding = new Thickness(10, 7, 8, 7)
             };
-            header.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) { try { DragMove(); } catch { } } };
+            header.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) { try { DragMove(); SizeToContent = SizeToContent.Height; } catch { } } };
 
             var headDock = new DockPanel();
             var rightIcons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -540,20 +733,54 @@ namespace MailPolishDesktop
         }
 
         // ---------------------------------------------------------------------
-        // 视图 1：极简「专业改写」（零废话，直接展示可编辑的高质量英文卡片）
+        // 视图 1：极简「专业改写」（单卡多标签切换 + 可折叠调参栏 + 随内容自适应高宽）
         // ---------------------------------------------------------------------
         private UIElement BuildRewriteView()
         {
             var root = new StackPanel();
 
-            var ctrl = new Border
+            // 折叠态单行精简条（有结果时默认折叠参数区，把空间 100% 让给改写正文）
+            _rwCtrlCompactBar = new Border
+            {
+                Background = _theme.Surface,
+                BorderBrush = _theme.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(8, 4.5, 6, 4.5),
+                Margin = new Thickness(0, 0, 0, 8),
+                Visibility = Visibility.Collapsed
+            };
+            var cDock = new DockPanel();
+            _rwCompactToggleBtn = MakeMiniBtn("调参 ▾");
+            _rwCompactToggleBtn.ToolTip = "展开切换方向、外贸场景、改写力度或补充要求";
+            _rwCompactToggleBtn.Click += (s, e) => SetRewriteControlsExpanded(true);
+            DockPanel.SetDock(_rwCompactToggleBtn, Dock.Right);
+            cDock.Children.Add(_rwCompactToggleBtn);
+
+            var cLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _rwCompactScopeBtn = MakeMiniBtn("正文");
+            _rwCompactScopeBtn.Margin = new Thickness(0, 0, 6, 0);
+            _rwCompactScopeBtn.Click += (s, e) => { _rwPreferWhole = !_rwPreferWhole; RefreshSourceHint(); };
+            _rwCompactSummary = new TextBlock
+            {
+                FontSize = 11.5, Foreground = _theme.Muted,
+                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            cLeft.Children.Add(_rwCompactScopeBtn);
+            cLeft.Children.Add(_rwCompactSummary);
+            cDock.Children.Add(cLeft);
+            _rwCtrlCompactBar.Child = cDock;
+            root.Children.Add(_rwCtrlCompactBar);
+
+            // 展开态调参面板
+            _rwCtrlFullPanel = new Border
             {
                 Background = _theme.Surface,
                 BorderBrush = _theme.Border,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(9, 8, 9, 8),
-                Margin = new Thickness(0, 0, 0, 9)
+                Margin = new Thickness(0, 0, 0, 8)
             };
             var csp = new StackPanel();
 
@@ -577,7 +804,7 @@ namespace MailPolishDesktop
             _scenarioCombo.SelectionChanged += (s, e) =>
             {
                 var item = _scenarioCombo.SelectedItem as ComboBoxItem;
-                if (item != null && item.Tag != null) { _settings.LastScenario = item.Tag.ToString(); SavePrefs(); }
+                if (item != null && item.Tag != null) { _settings.LastScenario = item.Tag.ToString(); SavePrefs(); UpdateCompactSummary(); }
             };
             Grid.SetColumn(_scenarioCombo, 0);
             row2.Children.Add(_scenarioCombo);
@@ -594,10 +821,18 @@ namespace MailPolishDesktop
             Grid.SetColumn(_strengthCombo, 2);
             row2.Children.Add(_strengthCombo);
 
+            var rwScopeWrap = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _rwScopePill = MakeMiniBtn("正文");
             _rwScopePill.Click += (s, e) => { _rwPreferWhole = !_rwPreferWhole; RefreshSourceHint(); };
-            Grid.SetColumn(_rwScopePill, 4);
-            row2.Children.Add(_rwScopePill);
+            rwScopeWrap.Children.Add(_rwScopePill);
+            var collapseCtrlBtn = MakeGhostBtn("▴");
+            collapseCtrlBtn.Padding = new Thickness(5, 2, 5, 2);
+            collapseCtrlBtn.Margin = new Thickness(3, 0, 0, 0);
+            collapseCtrlBtn.ToolTip = "收起调参区";
+            collapseCtrlBtn.Click += (s, e) => SetRewriteControlsExpanded(false);
+            rwScopeWrap.Children.Add(collapseCtrlBtn);
+            Grid.SetColumn(rwScopeWrap, 4);
+            row2.Children.Add(rwScopeWrap);
             csp.Children.Add(row2);
 
             // 可折叠补充要求（默认完全隐藏）
@@ -666,18 +901,20 @@ namespace MailPolishDesktop
                 bool open = _extraFoldPanel.Visibility != Visibility.Visible;
                 _extraFoldPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
                 _btnToggleExtra.Content = open ? "收起" : "+ 要求";
+                AdaptWindowToContent();
                 if (open && _extraBox != null) _extraBox.Focus();
             };
             Grid.SetColumn(_btnToggleExtra, 2);
             ctaRow.Children.Add(_btnToggleExtra);
             csp.Children.Add(ctaRow);
 
-            ctrl.Child = csp;
-            root.Children.Add(ctrl);
+            _rwCtrlFullPanel.Child = csp;
+            root.Children.Add(_rwCtrlFullPanel);
 
             _rwResultsPanel = new StackPanel();
             root.Children.Add(_rwResultsPanel);
             UpdateGenerateLabel();
+            UpdateCompactSummary();
             return root;
         }
 
@@ -729,6 +966,7 @@ namespace MailPolishDesktop
                 SavePrefs();
                 BuildDirectionChips();
                 UpdateGenerateLabel();
+                UpdateCompactSummary();
             };
             _dirChipsPanel.Children.Add(b);
         }
@@ -895,6 +1133,7 @@ namespace MailPolishDesktop
                 betterBox.Child = bsp;
                 _checkBody.Children.Add(betterBox);
             }
+            if (_activeTab == "check") AdaptWindowToContent();
         }
 
         private void RemoveCheckCard(CheckCardResult card)
@@ -996,6 +1235,24 @@ namespace MailPolishDesktop
             var targetPanel = fromChinese ? _cnResultsPanel : _rwResultsPanel;
             targetBtn.IsEnabled = false;
             targetBtn.Content = "生成中…";
+            if (!fromChinese) SetRewriteControlsExpanded(false);
+            targetPanel.Children.Clear();
+            targetPanel.Children.Add(new Border
+            {
+                Background = _theme.Card,
+                BorderBrush = _theme.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 14, 12, 14),
+                Child = new TextBlock
+                {
+                    Text = "✨ DeepSeek Flash 正在生成改写…",
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = _theme.Primary
+                }
+            });
+            AdaptWindowToContent();
 
             try
             {
@@ -1006,14 +1263,21 @@ namespace MailPolishDesktop
                     _extraBox != null ? _extraBox.Text : "", fromChinese, _avoidHistory, ct);
 
                 _lastRewrite = res;
+                _activeVersionIdx = 0;
                 _lastRewriteSource = sourceText;
                 _lastRewriteFromChinese = fromChinese;
                 _diffShownIdx.Clear();
+                if (!fromChinese) SetRewriteControlsExpanded(false);
                 RenderRewriteResults(targetPanel, res);
                 UpdateFooterStatus("");
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { UpdateFooterStatus(ex.Message); }
+            catch (Exception ex)
+            {
+                targetPanel.Children.Clear();
+                if (!fromChinese) SetRewriteControlsExpanded(true);
+                UpdateFooterStatus(ex.Message);
+            }
             finally
             {
                 _rwBusy = false;
@@ -1043,77 +1307,154 @@ namespace MailPolishDesktop
         }
 
         /// <summary>
-        /// 极简人机协同卡片：零 AI 废话，直接展示可原地手改的英文文本，操作与微调合并为单行
+        /// 单卡分段标签视图：3 个专业方向以顶部轻量分段标签秒切（0 滚动条、窗口按正文多少自动伸缩），
+        /// 支持 Alt+1/2/3 或 ←/→ 切换、Alt+Enter 直接替换、以及原地手工微调
         /// </summary>
         private void RenderRewriteResults(StackPanel panel, RewriteResult res)
         {
             if (panel == null) return;
             panel.Children.Clear();
-            if (res == null || res.Versions.Count == 0) return;
-
-            for (int i = 0; i < res.Versions.Count; i++)
+            if (res == null || res.Versions.Count == 0)
             {
-                int idx = i;
-                var v = res.Versions[i];
-                var dir = AiClient.GetDirection(v.Direction);
-                bool showDiff = !_lastRewriteFromChinese && _diffShownIdx.Contains(idx);
-                var accentColor = ThemeColors.BrushOf(dir.ColorHex);
+                AdaptWindowToContent();
+                return;
+            }
 
-                var cardBorder = new Border
+            if (_activeVersionIdx < 0 || _activeVersionIdx >= res.Versions.Count) _activeVersionIdx = 0;
+            int idx = _activeVersionIdx;
+            var v = res.Versions[idx];
+            var dir = AiClient.GetDirection(v.Direction);
+            bool showDiff = !_lastRewriteFromChinese && _diffShownIdx.Contains(idx);
+            var accentColor = ThemeColors.BrushOf(dir.ColorHex);
+
+            // 顶部：多版本分段切换栏 + 换一批图标（仅占 1 行，彻底告别 3 张长卡堆叠！）
+            if (res.Versions.Count > 1)
+            {
+                var tabRow = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+                var regenBtn = MakeGhostBtn("↻");
+                regenBtn.Padding = new Thickness(6, 3, 6, 3);
+                regenBtn.FontSize = 13;
+                regenBtn.ToolTip = "换一批写法";
+                regenBtn.Click += (s, e) => RunRewriteFromOutlook(true);
+                DockPanel.SetDock(regenBtn, Dock.Right);
+                tabRow.Children.Add(regenBtn);
+
+                var segWrap = new Border
                 {
-                    Background = _theme.Card,
+                    Background = _theme.Surface,
                     BorderBrush = _theme.Border,
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(10),
-                    Margin = new Thickness(0, 0, 0, 8),
-                    ClipToBounds = true
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(2.5),
+                    Margin = new Thickness(0, 0, 4, 0)
                 };
+                var segGrid = new Grid();
+                for (int i = 0; i < res.Versions.Count; i++)
+                    segGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-                var cardGrid = new Grid();
-                cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-                var stripe = new Border
+                for (int i = 0; i < res.Versions.Count; i++)
                 {
-                    Width = 3,
-                    CornerRadius = new CornerRadius(1.5),
-                    Background = accentColor,
-                    Margin = new Thickness(6, 9, 0, 9)
-                };
-                Grid.SetColumn(stripe, 0);
-                cardGrid.Children.Add(stripe);
+                    int tabIdx = i;
+                    var tv = res.Versions[i];
+                    var tDir = AiClient.GetDirection(tv.Direction);
+                    bool active = (i == idx);
+                    var tColor = ThemeColors.BrushOf(tDir.ColorHex);
 
-                var inner = new StackPanel { Margin = new Thickness(8, 8, 10, 8) };
-
-                // 顶行：轻量方向标签 + 快捷键提示 + 对比开关
-                var head = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
-                var headRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                DockPanel.SetDock(headRight, Dock.Right);
-                if (idx < 3)
-                {
-                    headRight.Children.Add(new TextBlock
+                    var sp = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                    sp.Children.Add(new Ellipse
                     {
-                        Text = "Alt+" + (idx + 1),
-                        FontSize = 10.5,
-                        Foreground = _theme.Muted,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Margin = new Thickness(0, 0, 6, 0),
-                        ToolTip = "直接按键盘 Alt+" + (idx + 1) + " 零点击应用此版本"
+                        Width = 6, Height = 6,
+                        Fill = tColor,
+                        Opacity = active ? 1.0 : 0.65,
+                        Margin = new Thickness(0, 0, 5, 0)
                     });
-                }
-                if (!_lastRewriteFromChinese)
-                {
-                    var diffBtn = MakeMiniBtn(showDiff ? "编辑" : "对比");
-                    diffBtn.Click += (s, e) =>
+                    sp.Children.Add(new TextBlock
                     {
-                        if (_diffShownIdx.Contains(idx)) _diffShownIdx.Remove(idx);
-                        else _diffShownIdx.Add(idx);
-                        RenderRewriteResults(panel, res);
+                        Text = tv.Label,
+                        FontSize = 11.5,
+                        FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                        Foreground = active ? _theme.Text : _theme.Muted,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                    if (i < 3)
+                    {
+                        sp.Children.Add(new TextBlock
+                        {
+                            Text = " " + (i + 1),
+                            FontSize = 10,
+                            Foreground = _theme.Muted,
+                            Opacity = active ? 0.85 : 0.55,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Margin = new Thickness(2, 0.5, 0, 0)
+                        });
+                    }
+
+                    var tb = new Button
+                    {
+                        Content = sp,
+                        ToolTip = tv.Label + "（快捷键 Alt+" + (i + 1) + " 切换）",
+                        Padding = new Thickness(6, 4, 6, 4),
+                        Background = active ? _theme.Bg : Brushes.Transparent,
+                        BorderBrush = active ? _theme.BorderStrong : Brushes.Transparent,
+                        BorderThickness = new Thickness(1),
+                        Cursor = Cursors.Hand,
+                        FocusVisualStyle = null,
+                        Template = MakeRoundedTemplate(7)
                     };
-                    headRight.Children.Add(diffBtn);
+                    tb.Click += (s, e) =>
+                    {
+                        if (_activeVersionIdx != tabIdx)
+                        {
+                            _activeVersionIdx = tabIdx;
+                            RenderRewriteResults(panel, res);
+                        }
+                    };
+                    Grid.SetColumn(tb, i);
+                    segGrid.Children.Add(tb);
                 }
-                head.Children.Add(headRight);
-                var pill = new Border
+
+                segWrap.Child = segGrid;
+                tabRow.Children.Add(segWrap);
+                panel.Children.Add(tabRow);
+            }
+
+            // 单张聚焦改写卡片（高度完全随正文长短自动伸缩）
+            var cardBorder = new Border
+            {
+                Background = _theme.Card,
+                BorderBrush = _theme.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                ClipToBounds = true
+            };
+
+            var cardGrid = new Grid();
+            cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var stripe = new Border
+            {
+                Width = 3,
+                CornerRadius = new CornerRadius(1.5),
+                Background = accentColor,
+                Margin = new Thickness(6, 10, 0, 10)
+            };
+            Grid.SetColumn(stripe, 0);
+            cardGrid.Children.Add(stripe);
+
+            var inner = new StackPanel { Margin = new Thickness(8, 8, 10, 8) };
+
+            // 仅当只有 1 个版本时才在卡片内显示方向徽章；多版本时顶部标签已清晰标明
+            if (res.Versions.Count == 1)
+            {
+                var singleHead = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+                var regenSingle = MakeGhostBtn("↻ 换一版");
+                regenSingle.Padding = new Thickness(6, 2, 6, 2);
+                regenSingle.FontSize = 11;
+                regenSingle.Click += (s, e) => RunRewriteFromOutlook(true);
+                DockPanel.SetDock(regenSingle, Dock.Right);
+                singleHead.Children.Add(regenSingle);
+                singleHead.Children.Add(new Border
                 {
                     Background = _theme.IsDark ? _theme.PrimarySoft : ThemeColors.BrushOf(dir.BgHex),
                     CornerRadius = new CornerRadius(9),
@@ -1124,88 +1465,105 @@ namespace MailPolishDesktop
                         Text = v.Label, FontSize = 11, FontWeight = FontWeights.Bold,
                         Foreground = _theme.IsDark ? ThemeColors.BrushOf("#93C5FD") : accentColor
                     }
-                };
-                head.Children.Add(pill);
-                inner.Children.Add(head);
-
-                // 正文：人机协同可直接点击编辑微调，也可切换 Diff 对比
-                if (showDiff)
-                {
-                    inner.Children.Add(new Border
-                    {
-                        Background = _theme.Surface, CornerRadius = new CornerRadius(7),
-                        Padding = new Thickness(8, 7, 8, 7), Margin = new Thickness(0, 0, 0, 7),
-                        Child = BuildDiffTextBlock(_lastRewriteSource, v.Text)
-                    });
-                }
-                else
-                {
-                    var editBox = new TextBox
-                    {
-                        Text = v.Text,
-                        FontFamily = new FontFamily("Segoe UI, Calibri, Arial"),
-                        FontSize = 13.2,
-                        Foreground = _theme.Text,
-                        Background = Brushes.Transparent,
-                        BorderThickness = new Thickness(0),
-                        Padding = new Thickness(1, 2, 1, 2),
-                        Margin = new Thickness(0, 0, 0, 7),
-                        AcceptsReturn = true,
-                        TextWrapping = TextWrapping.Wrap,
-                        ToolTip = "可直接点进去手工微调一两个词，再点下方「替换」"
-                    };
-                    editBox.TextChanged += (s, e) => { v.Text = editBox.Text; };
-                    inner.Children.Add(editBox);
-                }
-
-                foreach (var w in v.Warnings) inner.Children.Add(MakeWarningBanner(w));
-
-                // 底部单行融合：左侧「替换 / 复制」，右侧轻量微调「简短 · 委婉 · 坚定 · 地道」
-                var footRow = new DockPanel();
-                var microPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                DockPanel.SetDock(microPanel, Dock.Right);
-                foreach (var m in AiClient.MicroRefines)
-                {
-                    var captured = m;
-                    var mb = MakeGhostBtn(m.Label);
-                    mb.Padding = new Thickness(5, 2, 5, 2);
-                    mb.FontSize = 11;
-                    mb.Click += (s, e) => RunMicroRefine(panel, idx, captured);
-                    microPanel.Children.Add(mb);
-                }
-                footRow.Children.Add(microPanel);
-
-                var actPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                var applyBtn = MakeActionBtn(_lastRewriteFromChinese ? "插入" : "替换", true);
-                applyBtn.Padding = new Thickness(12, 4, 12, 4);
-                applyBtn.Margin = new Thickness(0, 0, 5, 0);
-                if (idx < 3) applyBtn.ToolTip = (_lastRewriteFromChinese ? "插入到光标处" : "替换回 Outlook") + " (快捷键 Alt+" + (idx + 1) + ")";
-                applyBtn.Click += (s, e) =>
-                {
-                    RunReplaceSafely(() => _lastRewriteFromChinese
-                        ? _bridge.InsertAtCursor(v.Text)
-                        : _bridge.ReplaceSelectionOrDraft(v.Text, _rwPreferWhole));
-                };
-                var copyBtn = MakeGhostBtn("复制");
-                copyBtn.Padding = new Thickness(7, 4, 7, 4);
-                copyBtn.Click += (s, e) => { CopySafe(v.Text); UpdateFooterStatus("已复制"); };
-                actPanel.Children.Add(applyBtn);
-                actPanel.Children.Add(copyBtn);
-                footRow.Children.Add(actPanel);
-
-                inner.Children.Add(footRow);
-
-                Grid.SetColumn(inner, 1);
-                cardGrid.Children.Add(inner);
-                cardBorder.Child = cardGrid;
-                panel.Children.Add(cardBorder);
+                });
+                inner.Children.Add(singleHead);
             }
 
-            var regenBtn = MakeGhostBtn("↻ 换一批");
-            regenBtn.FontSize = 11.5;
-            regenBtn.HorizontalAlignment = HorizontalAlignment.Left;
-            regenBtn.Click += (s, e) => RunRewriteFromOutlook(true);
-            panel.Children.Add(regenBtn);
+            // 正文区：自适应高度（短句 1-2 行紧致无滚动条，长邮件平滑撑开，超长时才滚动）
+            if (showDiff)
+            {
+                inner.Children.Add(new ScrollViewer
+                {
+                    MaxHeight = 320,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    Margin = new Thickness(0, 0, 0, 8),
+                    Content = new Border
+                    {
+                        Background = _theme.Surface, CornerRadius = new CornerRadius(7),
+                        Padding = new Thickness(8, 7, 8, 7),
+                        Child = BuildDiffTextBlock(_lastRewriteSource, v.Text)
+                    }
+                });
+            }
+            else
+            {
+                var editBox = new TextBox
+                {
+                    Text = v.Text,
+                    FontFamily = new FontFamily("Segoe UI, Calibri, Arial"),
+                    FontSize = 13.4,
+                    Foreground = _theme.Text,
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Padding = new Thickness(1, 2, 1, 2),
+                    Margin = new Thickness(0, 0, 0, 8),
+                    MaxHeight = 320,
+                    AcceptsReturn = true,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    ToolTip = "可直接点进去手工微调一两个词，再按 Alt+Enter 或点「替换」"
+                };
+                editBox.TextChanged += (s, e) => { v.Text = editBox.Text; };
+                inner.Children.Add(editBox);
+            }
+
+            foreach (var w in v.Warnings) inner.Children.Add(MakeWarningBanner(w));
+
+            // 底部极简单行：左「替换 · 复制 · 对比」，右「简短 · 委婉 · 坚定 · 地道」
+            var footRow = new DockPanel();
+            var microPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(microPanel, Dock.Right);
+            foreach (var m in AiClient.MicroRefines)
+            {
+                var captured = m;
+                var mb = MakeGhostBtn(m.Label);
+                mb.Padding = new Thickness(4.5, 2, 4.5, 2);
+                mb.FontSize = 11;
+                mb.Click += (s, e) => RunMicroRefine(panel, idx, captured);
+                microPanel.Children.Add(mb);
+            }
+            footRow.Children.Add(microPanel);
+
+            var actPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var applyBtn = MakeActionBtn(_lastRewriteFromChinese ? "插入" : "替换", true);
+            applyBtn.Padding = new Thickness(12, 4, 12, 4);
+            applyBtn.Margin = new Thickness(0, 0, 4, 0);
+            applyBtn.ToolTip = (_lastRewriteFromChinese ? "插入到光标处" : "替换回 Outlook") + "（快捷键 Alt+Enter）";
+            applyBtn.Click += (s, e) =>
+            {
+                RunReplaceSafely(() => _lastRewriteFromChinese
+                    ? _bridge.InsertAtCursor(v.Text)
+                    : _bridge.ReplaceSelectionOrDraft(v.Text, _rwPreferWhole));
+            };
+            actPanel.Children.Add(applyBtn);
+
+            var copyBtn = MakeGhostBtn("复制");
+            copyBtn.Padding = new Thickness(6, 4, 6, 4);
+            copyBtn.Click += (s, e) => { CopySafe(v.Text); UpdateFooterStatus("已复制"); };
+            actPanel.Children.Add(copyBtn);
+
+            if (!_lastRewriteFromChinese)
+            {
+                var diffBtn = MakeGhostBtn(showDiff ? "编辑" : "对比");
+                diffBtn.Padding = new Thickness(6, 4, 6, 4);
+                diffBtn.Click += (s, e) =>
+                {
+                    if (_diffShownIdx.Contains(idx)) _diffShownIdx.Remove(idx);
+                    else _diffShownIdx.Add(idx);
+                    RenderRewriteResults(panel, res);
+                };
+                actPanel.Children.Add(diffBtn);
+            }
+
+            footRow.Children.Add(actPanel);
+            inner.Children.Add(footRow);
+
+            Grid.SetColumn(inner, 1);
+            cardGrid.Children.Add(inner);
+            cardBorder.Child = cardGrid;
+            panel.Children.Add(cardBorder);
+
+            AdaptWindowToContent();
         }
 
         // ---------------------------------------------------------------------

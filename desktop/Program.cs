@@ -911,16 +911,16 @@ namespace MailPolishDesktop
 
             _popover.SetCheckCards(_activeCards, "");
             _popover.ShowDemoRewrite(
-                "Thanks for the update on DA payments.",
+                "Once the new SKU is created in NetSuite, please send it to me and I will update the PO accordingly.",
                 new RewriteResult
                 {
                     Versions = new List<RewriteVersion>
                     {
-                        new RewriteVersion { Direction = "executive", Label = "商务地道", Text = "Thank you for the update on the DA payments. We have received and noted the details." },
-                        new RewriteVersion { Direction = "diplomatic", Label = "高情商委婉", Text = "Appreciate you keeping us in the loop on the DA payments—everything is noted on our end." },
-                        new RewriteVersion { Direction = "concise", Label = "干练高效", Text = "Thanks for the DA payment update—received and noted." }
+                        new RewriteVersion { Direction = "executive", Label = "商务地道", Text = "Once the new SKU is created in NetSuite, please send it to me and I will update the PO accordingly." },
+                        new RewriteVersion { Direction = "diplomatic", Label = "高情商委婉", Text = "Thanks for clarifying. Once the new SKU has been set up in NetSuite, could you please share it with me? I will then update the PO right away." },
+                        new RewriteVersion { Direction = "concise", Label = "干练高效", Text = "Please share the new NetSuite SKU once created; I will update the PO." }
                     }
-                });
+                }, true);
             _popover.SwitchTab("rewrite");
             _popover.Left = 60;
             _popover.Top = 80;
@@ -938,7 +938,27 @@ namespace MailPolishDesktop
                         SaveVisualPng(_dock, Path.Combine(shotDir, "dock_pill.png"));
                         SaveVisualPng(_quickPreview, Path.Combine(shotDir, "quick_preview.png"));
                         SaveVisualPng(_selBar, Path.Combine(shotDir, "selection_bar.png"));
-                        SaveVisualPng(_popover, Path.Combine(shotDir, "popover_rewrite.png"));
+                        SaveVisualPng(_popover, Path.Combine(shotDir, "popover_short.png"));
+
+                        // 再测试长邮件自适应宽高度
+                        _popover.ShowDemoRewrite(
+                            "Long trade email",
+                            new RewriteResult
+                            {
+                                Versions = new List<RewriteVersion>
+                                {
+                                    new RewriteVersion
+                                    {
+                                        Direction = "executive",
+                                        Label = "商务地道",
+                                        Text = "Hi Justin,\n\nThank you for the container update on PO 4500123. Please note that our team does not assign new SKU numbers directly; once the NetSuite team sets up the new SKU for the Ecuador-origin shrimp, please share the code with us so we can update the PO and confirm the revised ETD.\n\nTo avoid any detention or demurrage charges at destination, we would appreciate receiving the draft B/L and packing list by 5:00 PM Friday.\n\nPlease let me know if any additional documentation is needed on our end."
+                                    },
+                                    new RewriteVersion { Direction = "diplomatic", Label = "高情商委婉", Text = "Hi Justin, appreciate the container update..." },
+                                    new RewriteVersion { Direction = "concise", Label = "干练高效", Text = "Hi Justin, please send the new NetSuite SKU and draft B/L by 5 PM Friday." }
+                                }
+                            }, true);
+                        _popover.UpdateLayout();
+                        SaveVisualPng(_popover, Path.Combine(shotDir, "popover_long.png"));
                     }
                     finally { ExitApp(); }
                 };
