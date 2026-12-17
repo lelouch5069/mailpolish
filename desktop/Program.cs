@@ -542,6 +542,7 @@ namespace MailPolishDesktop
                             _selBar.ShowAboveSelection(selInfo.HasRect ? selInfo.BoundsScreenRect : Rect.Empty, fallbackPt, selInfo.Text);
                             _selBarShownAt = now;
                             _lastInputTick = NativeWin32.GetLastInputTick();
+                            NativeWin32.IsEscapeDownOrPressed(); // 清空历史 Esc 边沿位
                         }
                         else if (_pendingSelRetries > 0)
                         {
@@ -561,13 +562,21 @@ namespace MailPolishDesktop
                     _pendingSelRetries = 0;
                 }
 
-                // 3) 纯 Win32 键盘与光标活动检测（屏蔽鼠标松手抖动；划词条绝不因光标闪烁而误隐藏！）
+                // 3) 纯 Win32 键盘与光标活动检测：
+                //    - 任意 1px 鼠标微移均视作鼠标活动，彻底杜绝鼠标轻微抖动被误判成“打字”而关闭划词条/预润色卡！
+                //    - 划词条可见时，仅当按 Esc 或实测 Outlook 选区确实已消失（被键入覆盖/取消）才收起，绝不无故消失！
                 if (!ownFg && !_popover.IsVisible)
                 {
+                    if (NativeWin32.IsEscapeDownOrPressed())
+                    {
+                        if (_selBar.IsVisible) _selBar.Hide();
+                        if (_quickPreview.IsVisible) HideQuickPreview(true);
+                    }
+
                     uint inputTick = NativeWin32.GetLastInputTick();
-                    bool mouseMoved = Math.Abs(curMouse.X - _lastMouseSample.X) > 2 || Math.Abs(curMouse.Y - _lastMouseSample.Y) > 2;
+                    bool mouseMoved = (curMouse.X != _lastMouseSample.X) || (curMouse.Y != _lastMouseSample.Y);
                     bool altOrCtrl = NativeWin32.IsAltOrCtrlDown();
-                    bool recentMouseActivity = mouseDown || mouseJustReleased || mouseMoved || (now - _lastMouseUpAt).TotalMilliseconds < 240;
+                    bool recentMouseActivity = mouseDown || mouseJustReleased || mouseMoved || (now - _lastMouseUpAt).TotalMilliseconds < 280;
                     bool keyboardActive = _lastInputTick != 0 && inputTick != _lastInputTick && !recentMouseActivity && !altOrCtrl;
                     _lastInputTick = inputTick;
                     _lastMouseSample = curMouse;
@@ -583,19 +592,36 @@ namespace MailPolishDesktop
 
                     if (keyboardActive)
                     {
-                        _lastActivityAt = now;
-                        _dirtyForLiveCheck = true;
-                        _prePolishClean = false;
-                        if (_selBar.IsVisible && (now - _selBarShownAt).TotalMilliseconds > 220) _selBar.Hide();
-                        if (_quickPreview.IsVisible) HideQuickPreview(true);
-                        else if (_prePolishCts != null) { try { _prePolishCts.Cancel(); } catch { } _prePolishCts = null; }
+                        if (_selBar.IsVisible)
+                        {
+                            // 二次确认 Outlook 中的选区是否真的已被打字覆盖/取消；若文字依然处于选中状态（例如滚轮或微抖），绝不误关！
+                            if ((now - _selBarShownAt).TotalMilliseconds > 250)
+                            {
+                                var checkSel = _bridge.ReadCurrentSelectionQuick();
+                                if (checkSel == null || string.IsNullOrWhiteSpace(checkSel.Text) || checkSel.Text.Length < 3)
+                                {
+                                    _selBar.Hide();
+                                    _lastActivityAt = now;
+                                    _dirtyForLiveCheck = true;
+                                    _prePolishClean = false;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            _lastActivityAt = now;
+                            _dirtyForLiveCheck = true;
+                            _prePolishClean = false;
+                            if (_quickPreview.IsVisible && !onOwnOverlay) HideQuickPreview(true);
+                            else if (_prePolishCts != null) { try { _prePolishCts.Cancel(); } catch { } _prePolishCts = null; }
+                        }
                     }
-                    else if (caretMoved && !recentMouseActivity && !altOrCtrl)
+                    else if (caretMoved && !recentMouseActivity && !altOrCtrl && !_selBar.IsVisible)
                     {
                         _lastActivityAt = now;
                         _dirtyForLiveCheck = true;
                         _prePolishClean = false;
-                        if (_quickPreview.IsVisible) HideQuickPreview(true);
+                        if (_quickPreview.IsVisible && !onOwnOverlay) HideQuickPreview(true);
                         else if (_prePolishCts != null) { try { _prePolishCts.Cancel(); } catch { } _prePolishCts = null; }
                     }
                 }

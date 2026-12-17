@@ -90,6 +90,12 @@ namespace MailPolishDesktop
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
         public const int VK_LBUTTON = 0x01;
+        public const int VK_ESCAPE = 0x1B;
+
+        public static bool IsEscapeDownOrPressed()
+        {
+            return (GetAsyncKeyState(VK_ESCAPE) & 0x8001) != 0;
+        }
 
         public const int GWL_EXSTYLE = -20;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -786,7 +792,13 @@ namespace MailPolishDesktop
                 _cached = snap;
                 return snap;
             }
-            catch { return null; }
+            catch
+            {
+                // WebView2 UIA 偶尔出现单帧瞬时异常时保留缓存快照，避免误判“离开 Outlook”把划词条闪退
+                if (_cached != null && _cached.HostKind == "new" && _cached.TopHwnd == fg && NativeWin32.IsWindowVisible(fg))
+                    return _cached;
+                return null;
+            }
         }
 
         // ---------------------------------------------------------------------
