@@ -188,6 +188,38 @@ namespace MailPolishDesktop
             return s.Split(new[] { ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries).Length;
         }
 
+        /// <summary>
+        /// 写完回复后一键直达：无需手动全选，自动抓取你的整段回复（跳过签名和历史往来邮件）并立刻开始生成改写！
+        /// </summary>
+        public void TriggerInstantPolish(FloatingOrbWindow dock)
+        {
+            var snap = _bridge.Poll(true);
+            SwitchTab("rewrite");
+            if (snap != null && snap.IsCompose)
+            {
+                bool hasSel = !string.IsNullOrWhiteSpace(snap.SelectedText);
+                _rwPreferWhole = !hasSel;
+                RefreshSourceHint();
+                PositionNearOrb(dock);
+                Show();
+                Activate();
+
+                string text = hasSel ? snap.SelectedText : snap.BodyNoSignature;
+                if (!string.IsNullOrWhiteSpace(text))
+                    RunRewriteWithCustomSource(text.Trim(), false, false);
+                else
+                    UpdateFooterStatus("请先写下你的回复内容，或切到「中→英」直接生成");
+            }
+            else
+            {
+                RefreshSourceHint();
+                PositionNearOrb(dock);
+                Show();
+                Activate();
+                UpdateFooterStatus("请先在 Outlook 打开新建或回复邮件窗口");
+            }
+        }
+
         public void TriggerSelectionAction(string actionId, string selectedText, Point anchorScreenPx)
         {
             if (string.IsNullOrWhiteSpace(selectedText)) return;
@@ -274,18 +306,33 @@ namespace MailPolishDesktop
             double waR = screen.WorkingArea.Right / scale;
             double waB = screen.WorkingArea.Bottom / scale;
 
-            double left = orb.Left - w + 4;
-            bool arrowRight = true;
-            if (left < waL + 8)
-            {
-                left = orb.Left + orb.ActualWidth - 4;
-                arrowRight = false;
-            }
-            if (left + w > waR - 8) left = Math.Max(waL + 8, waR - w - 8);
+            double orbRight = orb.Left + (orb.ActualWidth > 20 ? orb.ActualWidth : 90);
+            double orbBottom = orb.Top + (orb.ActualHeight > 20 ? orb.ActualHeight : orb.Height);
+            bool inUpperHalf = (orb.Top - waT) < (waB - waT) * 0.45;
 
-            double top = orb.Top + orb.ActualHeight - h + 10;
-            if (top < waT + 10) top = waT + 10;
-            if (top + h > waB - 10) top = Math.Max(waT + 10, waB - h - 10);
+            double left;
+            double top;
+            bool arrowRight = false;
+
+            if (inUpperHalf)
+            {
+                // 顶部停靠模式：紧贴胶囊正下方右对齐展开（左侧完全露出你写的回复，右侧紧邻展示改写卡片，对照极方便）
+                left = orbRight - w + 10;
+                top = orbBottom - 4;
+                if (left < waL + 8) left = waL + 8;
+                if (left + w > waR - 8) left = Math.Max(waL + 8, waR - w - 8);
+                if (top + h > waB - 8) top = Math.Max(waT + 8, waB - h - 8);
+            }
+            else
+            {
+                left = orb.Left - w + 4;
+                arrowRight = true;
+                if (left < waL + 8) { left = orbRight - 4; arrowRight = false; }
+                if (left + w > waR - 8) left = Math.Max(waL + 8, waR - w - 8);
+                top = orbBottom - h + 10;
+                if (top < waT + 10) top = waT + 10;
+                if (top + h > waB - 10) top = Math.Max(waT + 10, waB - h - 10);
+            }
 
             Left = left;
             Top = top;

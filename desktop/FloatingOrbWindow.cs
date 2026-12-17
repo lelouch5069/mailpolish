@@ -37,6 +37,7 @@ namespace MailPolishDesktop
         private readonly Border _divider;
         private Storyboard _spinStory;
         private MenuItem _selBarMenuItem;
+        private MenuItem _anchorMenuItem;
 
         private bool _isMouseDown;
         private bool _isDragging;
@@ -94,17 +95,25 @@ namespace MailPolishDesktop
 
             var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-            // 左侧：悬停时优雅展开的快捷动作（从右向左自然展开，贴合右下角锚点）
+            // 悬停时在最左侧轻柔露出的「中→英」入口
             _hoverActions = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center,
                 Visibility = Visibility.Collapsed
             };
-            _btnQuickRewrite = MakeMicroAction("✨ 改写", true);
-            _btnQuickRewrite.Click += (s, e) => { e.Handled = true; if (QuickRewriteClicked != null) QuickRewriteClicked(); };
             _btnQuickChinese = MakeMicroAction("中→英", false);
+            _btnQuickChinese.ToolTip = "直接用中文写要点生成英文邮件";
             _btnQuickChinese.Click += (s, e) => { e.Handled = true; if (QuickChineseClicked != null) QuickChineseClicked(); };
+            _hoverActions.Children.Add(_btnQuickChinese);
+            row.Children.Add(_hoverActions);
+
+            // 常驻一键「✨ 润色」按钮（无需全选正文、无需悬停，写完回复直接点一下即刻出 3 版！）
+            _btnQuickRewrite = MakeMicroAction("✨ 润色", true);
+            _btnQuickRewrite.ToolTip = "无需全选，一键润色你的整段回复（自动跳过签名与历史往来邮件）";
+            _btnQuickRewrite.Click += (s, e) => { e.Handled = true; if (QuickRewriteClicked != null) QuickRewriteClicked(); };
+            row.Children.Add(_btnQuickRewrite);
+
             _divider = new Border
             {
                 Width = 1,
@@ -113,10 +122,7 @@ namespace MailPolishDesktop
                 Margin = new Thickness(4, 0, 5, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            _hoverActions.Children.Add(_btnQuickRewrite);
-            _hoverActions.Children.Add(_btnQuickChinese);
-            _hoverActions.Children.Add(_divider);
-            row.Children.Add(_hoverActions);
+            row.Children.Add(_divider);
 
             // 问题数量文字提示（仅发现建议时显示）
             _issueHintText = new TextBlock
@@ -295,7 +301,7 @@ namespace MailPolishDesktop
                 if (_isDragging)
                 {
                     _isDragging = false;
-                    if (OrbDragged != null) OrbDragged(Left + ActualWidth, Top + ActualHeight);
+                    if (OrbDragged != null) OrbDragged(Left + ActualWidth, Top);
                 }
                 else
                 {
@@ -321,6 +327,9 @@ namespace MailPolishDesktop
             _selBarMenuItem = new MenuItem { Header = "⚡ 划词弹出快捷改写条", IsCheckable = true, IsChecked = true };
             _selBarMenuItem.Click += (s, e) => { if (MenuAction != null) MenuAction("toggle_selbar"); };
             cm.Items.Add(_selBarMenuItem);
+            _anchorMenuItem = new MenuItem { Header = "📌 停靠在编辑区右上角（紧邻回复）", IsCheckable = true, IsChecked = true };
+            _anchorMenuItem.Click += (s, e) => { if (MenuAction != null) MenuAction("toggle_anchor"); };
+            cm.Items.Add(_anchorMenuItem);
             addItem("⚙ 设置（DeepSeek Flash / API Key）", "settings");
             addItem("🎨 切换浅色 / 深色模式", "theme");
             addItem("✕ 隐藏当前会话（托盘或 Ctrl+Shift+M 找回）", "hide");
@@ -330,6 +339,11 @@ namespace MailPolishDesktop
         public void SetSelectionBarChecked(bool enabled)
         {
             if (_selBarMenuItem != null) _selBarMenuItem.IsChecked = enabled;
+        }
+
+        public void SetTopAnchorChecked(bool isTop)
+        {
+            if (_anchorMenuItem != null) _anchorMenuItem.IsChecked = isTop;
         }
 
         public void ApplyTheme(ThemeColors theme)

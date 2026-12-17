@@ -23,8 +23,10 @@ namespace MailPolishDesktop
         public string LastDirection = "multi";
         public string LastScenario = "auto";
         public string LastStrength = "deep";
-        public double DockOffsetX = -20;
-        public double DockOffsetY = -18;
+        // 默认锚定在邮件编辑区右上角空白处（紧邻你的回复内容，告别长距离拖鼠标到底部）
+        public string DockAnchor = "top_right"; // top_right | bottom_right
+        public double DockOffsetX = -18;
+        public double DockOffsetY = 10;
     }
 
     public class UsageStats
@@ -64,6 +66,13 @@ namespace MailPolishDesktop
                 if (string.IsNullOrWhiteSpace(loaded.LastDirection)) loaded.LastDirection = "multi";
                 if (string.IsNullOrWhiteSpace(loaded.LastScenario)) loaded.LastScenario = "auto";
                 if (string.IsNullOrWhiteSpace(loaded.LastStrength)) loaded.LastStrength = "deep";
+                // 旧版 settings.json 无 DockAnchor 字段时，自动平滑迁移到右上角默认停靠
+                if (string.IsNullOrWhiteSpace(loaded.DockAnchor))
+                {
+                    loaded.DockAnchor = "top_right";
+                    loaded.DockOffsetX = -18;
+                    loaded.DockOffsetY = 10;
+                }
                 return loaded;
             }
             catch

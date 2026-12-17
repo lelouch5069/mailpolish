@@ -60,6 +60,7 @@ namespace MailPolishDesktop
 
             _dock = new FloatingOrbWindow(_theme);
             _dock.SetSelectionBarChecked(_settings.SelectionBarEnabled);
+            _dock.SetTopAnchorChecked(_settings.DockAnchor != "bottom_right");
             _selBar = new SelectionToolbarWindow(_theme);
             _popover = new PopoverWindow(_settings, _theme, _bridge);
 
@@ -93,7 +94,7 @@ namespace MailPolishDesktop
             _timer.Tick += OnPollTick;
             _timer.Start();
 
-            ShowBalloon("MailPolish 桌面助手已运行", "右下角静稳停靠不打扰打字；鼠标划选邮件文字松手即出快捷改写条，替换后自动收起。");
+            ShowBalloon("MailPolish 桌面助手已运行", "写完回复后直接点编辑区右上角「✨ 润色」（无需全选，自动跳过签名和历史邮件），或按 Ctrl+Shift+M 一键润色。");
         }
 
         private void WireEvents()
@@ -115,8 +116,7 @@ namespace MailPolishDesktop
             _dock.QuickRewriteClicked += () =>
             {
                 _selBar.Hide();
-                _bridge.Poll(true);
-                OpenPopoverOn("rewrite");
+                _popover.TriggerInstantPolish(_dock);
             };
 
             _dock.QuickChineseClicked += () =>
@@ -126,16 +126,20 @@ namespace MailPolishDesktop
                 OpenPopoverOn("chinese");
             };
 
-            _dock.OrbDragged += (rightEdgeDip, bottomEdgeDip) =>
+            _dock.OrbDragged += (rightEdgeDip, topEdgeDip) =>
             {
                 var snap = _bridge.LastSnapshot;
                 if (snap != null && snap.IsCompose)
                 {
                     double scale = ThemeColors.GetDpiScale(_dock);
                     double edR = snap.EditorScreenRect.Right / scale;
+                    double edT = snap.EditorScreenRect.Top / scale;
                     double edB = snap.EditorScreenRect.Bottom / scale;
                     _settings.DockOffsetX = rightEdgeDip - edR;
-                    _settings.DockOffsetY = bottomEdgeDip - edB;
+                    if (_settings.DockAnchor == "bottom_right")
+                        _settings.DockOffsetY = (topEdgeDip + _dock.ActualHeight) - edB;
+                    else
+                        _settings.DockOffsetY = topEdgeDip - edT;
                     SettingsStore.Save(_settings);
                 }
                 if (_popover.IsVisible) _popover.PositionNearOrb(_dock);
@@ -144,10 +148,11 @@ namespace MailPolishDesktop
             _dock.MenuAction += cmd =>
             {
                 _selBar.Hide();
-                if (cmd == "rewrite") { _bridge.Poll(true); OpenPopoverOn("rewrite"); }
+                if (cmd == "rewrite") { _popover.TriggerInstantPolish(_dock); }
                 else if (cmd == "chinese") { _bridge.Poll(true); OpenPopoverOn("chinese"); }
                 else if (cmd == "fullcheck") { _bridge.Poll(true); OpenPopoverOn("check"); RunFullCheckAsync(); }
                 else if (cmd == "toggle_selbar") { ToggleSelectionBar(); }
+                else if (cmd == "toggle_anchor") { ToggleDockAnchor(); }
                 else if (cmd == "settings") { OpenSettings(); }
                 else if (cmd == "theme") { ToggleTheme(); }
                 else if (cmd == "hide") { _hiddenForSession = true; _manualSummoned = false; _popover.Hide(); _selBar.Hide(); _dock.Hide(); }
@@ -220,7 +225,17 @@ namespace MailPolishDesktop
                 handled = true;
                 _selBar.Hide();
                 if (_popover.IsVisible) { _popover.Hide(); _bridge.RefocusLastOutlook(); }
-                else SummonManually(_activeCards.Count > 0 ? "check" : "rewrite");
+                else if (_activeCards.Count > 0) SummonManually("check");
+                else
+                {
+                    _hiddenForSession = false;
+                    _manualSummoned = true;
+                    var snap = _bridge.Poll(true);
+                    if (snap != null && snap.IsCompose) DockCornerToEditor(snap.EditorScreenRect);
+                    else if (!_dock.IsVisible) PlaceDockDefault();
+                    if (!_dock.IsVisible) _dock.Show();
+                    _popover.TriggerInstantPolish(_dock);
+                }
             }
             return IntPtr.Zero;
         }
@@ -276,6 +291,18 @@ namespace MailPolishDesktop
             _dock.SetSelectionBarChecked(_settings.SelectionBarEnabled);
             if (_traySelBarItem != null) _traySelBarItem.Checked = _settings.SelectionBarEnabled;
             if (!_settings.SelectionBarEnabled) _selBar.Hide();
+        }
+
+        private void ToggleDockAnchor()
+        {
+            bool toBottom = _settings.DockAnchor != "bottom_right";
+            _settings.DockAnchor = toBottom ? "bottom_right" : "top_right";
+            _settings.DockOffsetX = -18;
+            _settings.DockOffsetY = toBottom ? -14 : 10;
+            SettingsStore.Save(_settings);
+            _dock.SetTopAnchorChecked(!toBottom);
+            var snap = _bridge.LastSnapshot;
+            if (snap != null && snap.IsCompose && _dock.IsVisible) DockCornerToEditor(snap.EditorScreenRect);
         }
 
         private void ToggleTheme()
@@ -540,20 +567,23 @@ namespace MailPolishDesktop
         }
 
         /// <summary>
-        /// 稳稳锚定在 Outlook 编辑区右下角（按右边缘对齐，避免胶囊宽度变化时左右抖动）
+        /// 默认稳稳锚定在 Outlook 编辑区右上角（紧邻你正在写的回复行，距离极短且不遮挡文字；右键可切右下角）
         /// </summary>
         private void DockCornerToEditor(Rect editorScreenRect)
         {
             double scale = ThemeColors.GetDpiScale(_dock);
             double edRight = editorScreenRect.Right / scale;
+            double edTop = editorScreenRect.Top / scale;
             double edBottom = editorScreenRect.Bottom / scale;
-            double w = _dock.ActualWidth > 20 ? _dock.ActualWidth : 46;
+            double w = _dock.ActualWidth > 20 ? _dock.ActualWidth : 104;
             double h = _dock.ActualHeight > 20 ? _dock.ActualHeight : _dock.Height;
 
             double targetLeft = edRight + _settings.DockOffsetX - w;
-            double targetTop = edBottom + _settings.DockOffsetY - h;
+            double targetTop = _settings.DockAnchor == "bottom_right"
+                ? (edBottom + _settings.DockOffsetY - h)
+                : (edTop + _settings.DockOffsetY);
 
-            var scr = Screen.FromPoint(new System.Drawing.Point((int)editorScreenRect.Right - 10, (int)editorScreenRect.Bottom - 10));
+            var scr = Screen.FromPoint(new System.Drawing.Point((int)editorScreenRect.Right - 10, (int)editorScreenRect.Top + 10));
             double waL = scr.WorkingArea.Left / scale;
             double waT = scr.WorkingArea.Top / scale;
             double waR = scr.WorkingArea.Right / scale;
@@ -569,8 +599,8 @@ namespace MailPolishDesktop
         private void PlaceDockDefault()
         {
             var wa = SystemParameters.WorkArea;
-            _dock.Left = wa.Right - 66;
-            _dock.Top = wa.Bottom - 66;
+            _dock.Left = wa.Right - 120;
+            _dock.Top = wa.Top + 80;
         }
 
         private void ShowBalloon(string title, string text)

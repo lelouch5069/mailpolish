@@ -387,6 +387,7 @@ namespace MailPolishDesktop
                 LastDirection = _settings.LastDirection,
                 LastScenario = _settings.LastScenario,
                 LastStrength = _settings.LastStrength,
+                DockAnchor = _settings.DockAnchor,
                 DockOffsetX = _settings.DockOffsetX,
                 DockOffsetY = _settings.DockOffsetY
             };

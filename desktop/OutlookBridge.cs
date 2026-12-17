@@ -571,11 +571,16 @@ namespace MailPolishDesktop
         {
             try
             {
-                var el = AutomationElement.FocusedElement;
-                if (el == null) return _cached != null && _cached.TopHwnd == fg ? _cached : null;
-                var ct = el.Current.ControlType;
-                if (ct != ControlType.Document && ct != ControlType.Edit)
-                    return _cached != null && _cached.TopHwnd == fg ? _cached : null;
+                AutomationElement el = null;
+                try { el = AutomationElement.FocusedElement; } catch { }
+                bool validEl = el != null && (el.Current.ControlType == ControlType.Document || el.Current.ControlType == ControlType.Edit);
+                if (!validEl)
+                {
+                    if (_cachedNewEditorEl != null && _cached != null && _cached.TopHwnd == fg)
+                        el = _cachedNewEditorEl;
+                    else
+                        return _cached != null && _cached.TopHwnd == fg ? _cached : null;
+                }
 
                 object vpObj;
                 if (el.TryGetCurrentPattern(ValuePattern.Pattern, out vpObj))
@@ -584,7 +589,13 @@ namespace MailPolishDesktop
                 }
 
                 var br = el.Current.BoundingRectangle;
-                if (br.IsEmpty || br.Width < 160 || br.Height < 60) return null;
+                if (br.IsEmpty || br.Width < 160 || br.Height < 60)
+                {
+                    if (_cached != null && _cached.TopHwnd == fg && !_cached.EditorScreenRect.IsEmpty)
+                        br = _cached.EditorScreenRect;
+                    else
+                        return null;
+                }
 
                 string full = _cached != null ? _cached.FullMine : "";
                 string sel = "";
@@ -963,16 +974,15 @@ namespace MailPolishDesktop
             try
             {
                 var doc = tp.DocumentRange;
-                // 1) 单行或完整文本直接查找
+                // 1) 完整文本直接从文档顶部顺序查找（始终先命中用户写的新回复，不会命中下方引用邮件）
                 var r = doc.FindText(clean, false, true);
                 if (r != null) return r;
-                // 弯引号兜底
                 if (clean.IndexOf('\'') >= 0)
                 {
                     r = doc.FindText(clean.Replace("'", "’"), false, true);
                     if (r != null) return r;
                 }
-                // 2) 多行或轻微空白差异：用首行与末行做锚点拼接范围
+                // 2) 多行或空白差异：从顶部找首行锚点，再从首行之后找末行锚点，拼接出精确回复范围（绝不越界到签名或引用邮件）
                 var lines = clean.Split('\n');
                 string first = "";
                 string last = "";
@@ -981,15 +991,17 @@ namespace MailPolishDesktop
                     string t = lines[i].Trim();
                     if (t.Length > 0) { if (first.Length == 0) first = t; last = t; }
                 }
-                if (first.Length >= 4)
+                if (first.Length >= 2)
                 {
                     string head = first.Length > 60 ? first.Substring(0, 60) : first;
                     var rHead = doc.FindText(head, false, true);
                     if (rHead != null)
                     {
                         if (first == last && first.Length <= 60) return rHead;
+                        var searchAfterHead = doc.Clone();
+                        searchAfterHead.MoveEndpointByRange(TextPatternRangeEndpoint.Start, rHead, TextPatternRangeEndpoint.Start);
                         string tail = last.Length > 60 ? last.Substring(last.Length - 60) : last;
-                        var rTail = doc.FindText(tail, false, true);
+                        var rTail = searchAfterHead.FindText(tail, false, true);
                         if (rTail != null)
                         {
                             var span = rHead.Clone();
