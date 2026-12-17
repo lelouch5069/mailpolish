@@ -1,0 +1,152 @@
+using System;
+using System.IO;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
+
+namespace MailPolishDesktop
+{
+    public class AppSettings
+    {
+        public string ApiKey = "";
+        public string BaseUrl = "https://api.deepseek.com";
+        public string Model = "deepseek-flash";
+        public bool RewriteThinking = true;
+        public string Variant = "US";
+        public string About = "";
+        public string Terms = "PO, ETA, ETD, FOB, CIF, DDP, DC, BOL, B/L, ASN, SKU, FCL, LCL, reefer, cold chain, pallet, case pack, demurrage, detention";
+        public bool LiveEnabled = true;
+        public int PauseMs = 2000;
+        public int DailyCap = 500;
+        public string Theme = "light"; // light | dark
+        public bool AlwaysShowOrb = false;
+        public string LastDirection = "multi";
+        public string LastScenario = "auto";
+        public string LastStrength = "deep";
+        public double OrbOffsetX = -62;
+        public double OrbOffsetY = -62;
+    }
+
+    public class UsageStats
+    {
+        public string Day = "";
+        public int Calls = 0;
+        public double Cost = 0;
+        public string Month = "";
+        public int MonthCalls = 0;
+        public double MonthCost = 0;
+    }
+
+    public static class SettingsStore
+    {
+        private static readonly string AppDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "MailPolishDesktop");
+        private static readonly string SettingsPath = Path.Combine(AppDir, "settings.json");
+        private static readonly string UsagePath = Path.Combine(AppDir, "usage.json");
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+
+        public static AppSettings Load()
+        {
+            var def = new AppSettings();
+            try
+            {
+                if (!File.Exists(SettingsPath)) return def;
+                var raw = File.ReadAllText(SettingsPath);
+                var loaded = Json.Deserialize<AppSettings>(raw);
+                if (loaded == null) return def;
+                if (string.IsNullOrWhiteSpace(loaded.BaseUrl)) loaded.BaseUrl = def.BaseUrl;
+                if (string.IsNullOrWhiteSpace(loaded.Model)) loaded.Model = def.Model;
+                if (string.IsNullOrWhiteSpace(loaded.Variant)) loaded.Variant = "US";
+                if (loaded.PauseMs < 800 || loaded.PauseMs > 10000) loaded.PauseMs = 2000;
+                if (loaded.DailyCap < 10 || loaded.DailyCap > 10000) loaded.DailyCap = 500;
+                if (string.IsNullOrWhiteSpace(loaded.Theme)) loaded.Theme = "light";
+                if (string.IsNullOrWhiteSpace(loaded.LastDirection)) loaded.LastDirection = "multi";
+                if (string.IsNullOrWhiteSpace(loaded.LastScenario)) loaded.LastScenario = "auto";
+                if (string.IsNullOrWhiteSpace(loaded.LastStrength)) loaded.LastStrength = "deep";
+                return loaded;
+            }
+            catch
+            {
+                return def;
+            }
+        }
+
+        public static void Save(AppSettings s)
+        {
+            try
+            {
+                if (!Directory.Exists(AppDir)) Directory.CreateDirectory(AppDir);
+                File.WriteAllText(SettingsPath, Json.Serialize(s));
+            }
+            catch { }
+        }
+
+        public static UsageStats LoadUsage()
+        {
+            string day = DateTime.Now.ToString("yyyy-MM-dd");
+            string month = DateTime.Now.ToString("yyyy-MM");
+            var u = new UsageStats { Day = day, Month = month };
+            try
+            {
+                if (File.Exists(UsagePath))
+                {
+                    var loaded = Json.Deserialize<UsageStats>(File.ReadAllText(UsagePath));
+                    if (loaded != null) u = loaded;
+                }
+            }
+            catch { }
+            if (u.Day != day) { u.Day = day; u.Calls = 0; u.Cost = 0; }
+            if (u.Month != month) { u.Month = month; u.MonthCalls = 0; u.MonthCost = 0; }
+            return u;
+        }
+
+        public static UsageStats RecordUsage(double cost)
+        {
+            var u = LoadUsage();
+            u.Calls += 1;
+            u.Cost += cost;
+            u.MonthCalls += 1;
+            u.MonthCost += cost;
+            try
+            {
+                if (!Directory.Exists(AppDir)) Directory.CreateDirectory(AppDir);
+                File.WriteAllText(UsagePath, Json.Serialize(u));
+            }
+            catch { }
+            return u;
+        }
+
+        private const string RunRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunValueName = "MailPolishDesktop";
+
+        public static bool IsAutoStartEnabled()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RunRegKey, false))
+                {
+                    if (key == null) return false;
+                    var val = key.GetValue(RunValueName) as string;
+                    return !string.IsNullOrEmpty(val);
+                }
+            }
+            catch { return false; }
+        }
+
+        public static void SetAutoStart(bool enable, string exePath)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RunRegKey, true))
+                {
+                    if (key == null) return;
+                    if (enable && !string.IsNullOrEmpty(exePath))
+                        key.SetValue(RunValueName, "\"" + exePath + "\"");
+                    else
+                        key.DeleteValue(RunValueName, false);
+                }
+            }
+            catch { }
+        }
+    }
+}
