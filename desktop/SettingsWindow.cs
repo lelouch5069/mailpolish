@@ -119,7 +119,7 @@ namespace MailPolishDesktop
 
             _thinkCheck = new CheckBox
             {
-                Content = "改写时开启 DeepSeek Flash 轻量思考（强烈推荐，显著提升专业方向区分度）",
+                Content = "改写时开启轻思考（更严谨但耗时 3–5 秒；关闭为「⚡ 极速直出」，约 0.5–1.2 秒，可在浮窗右下角随时一键切换）",
                 Foreground = _theme.Text,
                 Margin = new Thickness(0, 2, 0, 10)
             };
@@ -388,6 +388,7 @@ namespace MailPolishDesktop
                     ? _customModelBox.Text.Trim()
                     : (((ComboBoxItem)_modelCombo.SelectedItem).Tag ?? "deepseek-flash").ToString(),
                 RewriteThinking = _thinkCheck.IsChecked == true,
+                PerfSchemaVersion = Math.Max(1, _settings.PerfSchemaVersion),
                 About = _aboutBox.Text.Trim(),
                 Terms = _termsBox.Text.Trim(),
                 Variant = (((ComboBoxItem)_variantCombo.SelectedItem).Tag ?? "US").ToString(),

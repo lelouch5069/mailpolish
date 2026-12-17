@@ -388,14 +388,12 @@ namespace MailPolishDesktop
 
             _hiddenForSession = false;
             _manualSummoned = true;
-            var snap = _bridge.Poll(true);
-            if (snap != null && snap.IsCompose) DockCornerToEditor(snap.EditorScreenRect);
-            else if (!_dock.IsVisible) PlaceDockDefault();
-            if (!_dock.IsVisible) _dock.Show();
 
+            // 若已有明确划词内容（Ctrl+C+C 或 Alt+` 划词），直接秒发请求，跳过耗时的全量 16KB 文档读取！
             string selText = (forcedSelectedText ?? "").Trim();
             Rect selRect = Rect.Empty;
-            if (selText.Length < 2 && snap != null && snap.IsCompose)
+            var quickSnap = _bridge.Poll(false);
+            if (selText.Length < 2 && quickSnap != null && quickSnap.IsCompose)
             {
                 var selInfo = _bridge.ReadCurrentSelectionQuick();
                 if (selInfo != null && !string.IsNullOrWhiteSpace(selInfo.Text))
@@ -403,12 +401,8 @@ namespace MailPolishDesktop
                     selText = selInfo.Text.Trim();
                     if (selInfo.HasRect) selRect = selInfo.BoundsScreenRect;
                 }
-                else if (!string.IsNullOrWhiteSpace(snap.SelectedText))
-                {
-                    selText = snap.SelectedText.Trim();
-                }
             }
-            else if (!string.IsNullOrEmpty(forcedSelectedText) && snap != null && snap.IsCompose)
+            else if (!string.IsNullOrEmpty(forcedSelectedText) && quickSnap != null && quickSnap.IsCompose)
             {
                 var selInfo = _bridge.ReadCurrentSelectionQuick();
                 if (selInfo != null && selInfo.HasRect) selRect = selInfo.BoundsScreenRect;
@@ -416,15 +410,21 @@ namespace MailPolishDesktop
 
             if (selText.Length >= 2)
             {
+                if (quickSnap != null && quickSnap.IsCompose) DockCornerToEditor(quickSnap.EditorScreenRect);
+                else if (!_dock.IsVisible) PlaceDockDefault();
+                if (!_dock.IsVisible) _dock.Show();
                 var anchor = (!selRect.IsEmpty && selRect.Height > 0)
                     ? new System.Windows.Point(selRect.Left + selRect.Width * 0.5, selRect.Bottom)
                     : _bridge.GetMouseScreenPos();
                 _popover.TriggerSelectionAction("multi", selText, anchor);
+                return;
             }
-            else
-            {
-                _popover.TriggerInstantPolish(_dock);
-            }
+
+            var snap = _bridge.Poll(true);
+            if (snap != null && snap.IsCompose) DockCornerToEditor(snap.EditorScreenRect);
+            else if (!_dock.IsVisible) PlaceDockDefault();
+            if (!_dock.IsVisible) _dock.Show();
+            _popover.TriggerInstantPolish(_dock);
         }
 
         private void HandleClipboardUpdate()
@@ -614,6 +614,8 @@ namespace MailPolishDesktop
 
             if (snap != null && snap.IsCompose)
             {
+                // 静默预热到 DeepSeek 的 TCP/TLS 连接（0 Token，每 55 秒最多一次），彻底消除首包冷握手延迟
+                AiClient.WarmupConnection(_settings);
                 if (_hiddenForSession && snap.DocKey != _lastDocKey) _hiddenForSession = false;
 
                 if (snap.DocKey != _lastDocKey)

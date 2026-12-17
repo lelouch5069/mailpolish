@@ -69,6 +69,8 @@ namespace MailPolishDesktop
 
         private CancellationTokenSource _activeCts;
         private bool _suppressAutoHide = false;
+        private TextBox _streamTextBox;
+        private int _streamRenderedCount = 0;
 
         public event Action OpenSettingsRequested;
         public event Action RequestFullCheck;
@@ -657,8 +659,30 @@ namespace MailPolishDesktop
                 Padding = new Thickness(12, 5, 12, 5)
             };
             var footDock = new DockPanel();
-            _modelStatusText = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = _theme.Primary, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand };
-            _modelStatusText.MouseLeftButtonUp += (s, e) => { _suppressAutoHide = true; if (OpenSettingsRequested != null) OpenSettingsRequested(); _suppressAutoHide = false; };
+            _modelStatusText = new TextBlock
+            {
+                FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = _theme.Primary,
+                VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand,
+                ToolTip = "点击一键切换「⚡ 极速直出」/「🧠 轻思考」（极速模式快 3-5 倍）"
+            };
+            _modelStatusText.MouseLeftButtonUp += (s, e) =>
+            {
+                if (_settings.Model == "deepseek-flash")
+                {
+                    _settings.RewriteThinking = !_settings.RewriteThinking;
+                    _settings.PerfSchemaVersion = Math.Max(1, _settings.PerfSchemaVersion);
+                    SavePrefs();
+                    UpdateFooterStatus(_settings.RewriteThinking
+                        ? "已切至「🧠 轻思考」（更严谨，稍慢）"
+                        : "已切至「⚡ 极速直出」（提速 3-5 倍）");
+                }
+                else
+                {
+                    _suppressAutoHide = true;
+                    if (OpenSettingsRequested != null) OpenSettingsRequested();
+                    _suppressAutoHide = false;
+                }
+            };
             DockPanel.SetDock(_modelStatusText, Dock.Right);
             _statusText = new TextBlock { FontSize = 11, Foreground = _theme.Muted, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
             footDock.Children.Add(_modelStatusText);
@@ -1214,7 +1238,6 @@ namespace MailPolishDesktop
 
         private async void RunRewriteWithCustomSource(string sourceText, bool fromChinese, bool regenerate = false)
         {
-            if (_rwBusy) return;
             if (string.IsNullOrWhiteSpace(_settings.ApiKey))
             {
                 _suppressAutoHide = true;
@@ -1224,10 +1247,13 @@ namespace MailPolishDesktop
             }
 
             if (_activeCts != null) { try { _activeCts.Cancel(); } catch { } }
-            _activeCts = new CancellationTokenSource();
-            var ct = _activeCts.Token;
+            var myCts = new CancellationTokenSource();
+            _activeCts = myCts;
+            var ct = myCts.Token;
 
             _rwBusy = true;
+            _streamTextBox = null;
+            _streamRenderedCount = 0;
             if (!regenerate) _avoidHistory.Clear();
             else if (_lastRewrite != null) _avoidHistory.AddRange(_lastRewrite.Versions.Select(v => v.Text));
 
@@ -1236,6 +1262,14 @@ namespace MailPolishDesktop
             targetBtn.IsEnabled = false;
             targetBtn.Content = "生成中…";
             if (!fromChinese) SetRewriteControlsExpanded(false);
+
+            var loadingLabel = new TextBlock
+            {
+                Text = _settings.RewriteThinking ? "🧠 DeepSeek Flash 轻思考中…" : "⚡ DeepSeek Flash 极速生成中…",
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = _theme.Primary
+            };
             targetPanel.Children.Clear();
             targetPanel.Children.Add(new Border
             {
@@ -1243,47 +1277,83 @@ namespace MailPolishDesktop
                 BorderBrush = _theme.Border,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(12, 14, 12, 14),
-                Child = new TextBlock
-                {
-                    Text = "✨ DeepSeek Flash 正在生成改写…",
-                    FontSize = 12.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = _theme.Primary
-                }
+                Padding = new Thickness(12, 13, 12, 13),
+                Child = loadingLabel
             });
             AdaptWindowToContent();
 
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 var snap = _bridge.LastSnapshot;
                 var res = await AiClient.RewriteAsync(
                     sourceText, snap != null ? snap.Subject : "", snap != null ? snap.Quoted : "", _settings,
                     _settings.LastDirection, _settings.LastScenario, _settings.LastStrength,
-                    _extraBox != null ? _extraBox.Text : "", fromChinese, _avoidHistory, ct);
+                    _extraBox != null ? _extraBox.Text : "", fromChinese, _avoidHistory, ct,
+                    (partial, isThinking) =>
+                    {
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            if (isThinking && (partial == null || partial.Versions.Count == 0))
+                            {
+                                loadingLabel.Text = "🧠 正在轻思考规划多方向策略…";
+                                return;
+                            }
+                            if (partial == null || partial.Versions.Count == 0) return;
 
+                            _lastRewrite = partial;
+                            _lastRewriteSource = sourceText;
+                            _lastRewriteFromChinese = fromChinese;
+                            if (_activeVersionIdx >= partial.Versions.Count) _activeVersionIdx = 0;
+
+                            // 同一版本流式追加文字时只原地刷新 TextBox，零闪烁；有新版本到达时刷新顶部标签栏
+                            if (_streamTextBox != null && _streamRenderedCount == partial.Versions.Count && _activeVersionIdx < partial.Versions.Count)
+                            {
+                                var curV = partial.Versions[_activeVersionIdx];
+                                _streamTextBox.Text = curV.IsStreaming ? (curV.Text + "▍") : curV.Text;
+                                AdaptWindowToContent();
+                            }
+                            else
+                            {
+                                _streamRenderedCount = partial.Versions.Count;
+                                RenderRewriteResults(targetPanel, partial);
+                            }
+                        }));
+                    });
+
+                sw.Stop();
+                _streamTextBox = null;
+                _streamRenderedCount = 0;
                 _lastRewrite = res;
-                _activeVersionIdx = 0;
+                if (_activeVersionIdx >= res.Versions.Count) _activeVersionIdx = 0;
                 _lastRewriteSource = sourceText;
                 _lastRewriteFromChinese = fromChinese;
                 _diffShownIdx.Clear();
                 if (!fromChinese) SetRewriteControlsExpanded(false);
                 RenderRewriteResults(targetPanel, res);
-                UpdateFooterStatus("");
+                string speedTag = sw.ElapsedMilliseconds < 120
+                    ? "秒开（缓存）"
+                    : string.Format("{0:F1}s 完成", sw.ElapsedMilliseconds / 1000.0);
+                UpdateFooterStatus(speedTag);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
+                _streamTextBox = null;
                 targetPanel.Children.Clear();
                 if (!fromChinese) SetRewriteControlsExpanded(true);
                 UpdateFooterStatus(ex.Message);
             }
             finally
             {
-                _rwBusy = false;
-                targetBtn.IsEnabled = true;
-                if (fromChinese) targetBtn.Content = "✨ 中文直写 3 版英文（Ctrl+Enter）";
-                else UpdateGenerateLabel();
+                if (_activeCts == myCts)
+                {
+                    _rwBusy = false;
+                    targetBtn.IsEnabled = true;
+                    if (fromChinese) targetBtn.Content = "✨ 中文直写 3 版英文（Ctrl+Enter）";
+                    else UpdateGenerateLabel();
+                }
             }
         }
 
@@ -1472,6 +1542,7 @@ namespace MailPolishDesktop
             // 正文区：自适应高度（短句 1-2 行紧致无滚动条，长邮件平滑撑开，超长时才滚动）
             if (showDiff)
             {
+                _streamTextBox = null;
                 inner.Children.Add(new ScrollViewer
                 {
                     MaxHeight = 320,
@@ -1489,7 +1560,7 @@ namespace MailPolishDesktop
             {
                 var editBox = new TextBox
                 {
-                    Text = v.Text,
+                    Text = v.IsStreaming ? (v.Text + "▍") : v.Text,
                     FontFamily = new FontFamily("Segoe UI, Calibri, Arial"),
                     FontSize = 13.4,
                     Foreground = _theme.Text,
@@ -1503,7 +1574,8 @@ namespace MailPolishDesktop
                     VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                     ToolTip = "可直接点进去手工微调一两个词，再按 Alt+Enter 或点「替换」"
                 };
-                editBox.TextChanged += (s, e) => { v.Text = editBox.Text; };
+                editBox.TextChanged += (s, e) => { if (!v.IsStreaming) v.Text = editBox.Text; };
+                _streamTextBox = _rwBusy ? editBox : null;
                 inner.Children.Add(editBox);
             }
 
@@ -1657,6 +1729,7 @@ namespace MailPolishDesktop
 
         private ReplaceOutcome RunReplaceSafely(Func<ReplaceOutcome> action)
         {
+            if (_activeCts != null) { try { _activeCts.Cancel(); } catch { } }
             bool isNew = _bridge.LastSnapshot != null && _bridge.LastSnapshot.HostKind == "new";
             _suppressAutoHide = true;
             if (isNew) Hide(); // 先隐藏浮窗，确保 New Outlook WebView2 完整拿到前台键盘焦点再执行粘贴
@@ -1700,7 +1773,7 @@ namespace MailPolishDesktop
             if (_modelStatusText != null)
             {
                 bool isFlash = _settings.Model == "deepseek-flash";
-                _modelStatusText.Text = isFlash ? (_settings.RewriteThinking ? "Flash · 轻思考" : "Flash") : _settings.Model;
+                _modelStatusText.Text = isFlash ? (_settings.RewriteThinking ? "🧠 Flash · 轻思考" : "⚡ Flash · 极速") : _settings.Model;
             }
             if (_statusText != null)
             {

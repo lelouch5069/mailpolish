@@ -10,7 +10,8 @@ namespace MailPolishDesktop
         public string ApiKey = "";
         public string BaseUrl = "https://api.deepseek.com";
         public string Model = "deepseek-flash";
-        public bool RewriteThinking = true;
+        public bool RewriteThinking = false; // 默认极速直出（0.4-1.2s）；可随时在浮窗右下角一键切「轻思考」
+        public int PerfSchemaVersion = 0;
         public string Variant = "US";
         public string About = "";
         public string Terms = "PO, ETA, ETD, FOB, CIF, DDP, DC, BOL, B/L, ASN, SKU, FCL, LCL, reefer, cold chain, pallet, case pack, demurrage, detention";
@@ -53,17 +54,25 @@ namespace MailPolishDesktop
 
         public static AppSettings Load()
         {
-            var def = new AppSettings();
+            var def = new AppSettings { PerfSchemaVersion = 1 };
             try
             {
                 if (!File.Exists(SettingsPath)) return def;
                 var raw = File.ReadAllText(SettingsPath);
                 var loaded = Json.Deserialize<AppSettings>(raw);
                 if (loaded == null) return def;
+                bool needSave = false;
+                if (loaded.PerfSchemaVersion < 1)
+                {
+                    // 平滑迁移到极速直出模式（仍可随时在浮窗右下角 1 键切回「轻思考」）
+                    loaded.RewriteThinking = false;
+                    loaded.PerfSchemaVersion = 1;
+                    needSave = true;
+                }
                 if (string.IsNullOrWhiteSpace(loaded.BaseUrl)) loaded.BaseUrl = def.BaseUrl;
                 if (string.IsNullOrWhiteSpace(loaded.Model)) loaded.Model = def.Model;
                 if (string.IsNullOrWhiteSpace(loaded.Variant)) loaded.Variant = "US";
-                if (loaded.PauseMs < 800 || loaded.PauseMs > 10000) loaded.PauseMs = 2000;
+                if (loaded.PauseMs < 800 || loaded.PauseMs > 10000) loaded.PauseMs = 1800;
                 if (loaded.DailyCap < 10 || loaded.DailyCap > 10000) loaded.DailyCap = 500;
                 if (string.IsNullOrWhiteSpace(loaded.Theme)) loaded.Theme = "light";
                 if (string.IsNullOrWhiteSpace(loaded.LastDirection)) loaded.LastDirection = "multi";
@@ -75,7 +84,9 @@ namespace MailPolishDesktop
                     loaded.DockAnchor = "top_right";
                     loaded.DockOffsetX = -18;
                     loaded.DockOffsetY = 10;
+                    needSave = true;
                 }
+                if (needSave) Save(loaded);
                 return loaded;
             }
             catch
