@@ -66,6 +66,7 @@ namespace MailPolishDesktop
         public event Action RequestFullCheck;
         public event Action<CheckCardResult> CardResolvedOrDismissed;
         public event Action<AppSettings> PrefsChanged;
+        public event Action ReplaceSucceeded;
 
         public PopoverWindow(AppSettings settings, ThemeColors theme, OutlookBridge bridge)
         {
@@ -238,12 +239,13 @@ namespace MailPolishDesktop
                 BorderBrush = _theme.Border,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(14),
+                CacheMode = new BitmapCache(2.0),
                 Effect = new DropShadowEffect
                 {
                     Color = Colors.Black,
-                    BlurRadius = 22,
-                    ShadowDepth = 4,
-                    Opacity = _theme.IsDark ? 0.45 : 0.16,
+                    BlurRadius = 18,
+                    ShadowDepth = 3,
+                    Opacity = _theme.IsDark ? 0.42 : 0.14,
                     Direction = 270
                 }
             };
@@ -647,7 +649,11 @@ namespace MailPolishDesktop
             {
                 var r = _bridge.ReplaceSentence(card.Original, targetText);
                 UpdateFooterStatus(r.Message);
-                if (r.Ok) RemoveCheckCard(card);
+                if (r.Ok)
+                {
+                    RemoveCheckCard(card);
+                    AutoCloseAfterReplace();
+                }
             };
             var btnDismiss = MakeGhostBtn("忽略");
             btnDismiss.Margin = new Thickness(0, 0, 6, 4);
@@ -707,7 +713,11 @@ namespace MailPolishDesktop
                 {
                     var r = _bridge.ReplaceSentence(card.Original, card.Better);
                     UpdateFooterStatus(r.Message);
-                    if (r.Ok) RemoveCheckCard(card);
+                    if (r.Ok)
+                    {
+                        RemoveCheckCard(card);
+                        AutoCloseAfterReplace();
+                    }
                 };
                 var copyBetter = MakeGhostBtn("复制");
                 copyBetter.Margin = new Thickness(6, 0, 0, 0);
@@ -1272,6 +1282,7 @@ namespace MailPolishDesktop
                         ? _bridge.InsertAtCursor(v.Text)
                         : _bridge.ReplaceSelectionOrDraft(v.Text, _rwPreferWhole);
                     UpdateFooterStatus(r.Message);
+                    if (r.Ok) AutoCloseAfterReplace();
                 };
                 var copyBtn = MakeActionBtn("复制", false);
                 copyBtn.Padding = new Thickness(10, 4.5, 10, 4.5);
@@ -1446,6 +1457,13 @@ namespace MailPolishDesktop
         private static void CopySafe(string text)
         {
             try { Clipboard.SetText(text ?? ""); } catch { }
+        }
+
+        private void AutoCloseAfterReplace()
+        {
+            Hide();
+            _bridge.RefocusLastOutlook();
+            if (ReplaceSucceeded != null) ReplaceSucceeded();
         }
 
         private void SavePrefs()

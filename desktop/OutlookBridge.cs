@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -17,14 +16,14 @@ namespace MailPolishDesktop
         public IntPtr TopHwnd;
         public Rect EditorScreenRect; // 物理像素屏幕坐标
         public bool HasCaretRect;
-        public Rect CaretScreenRect;  // 物理像素：当前光标/选区末尾的屏幕坐标
+        public Rect CaretScreenRect;  // 物理像素：当前光标/选区末尾屏幕坐标
         public string Subject;
         public string FullMine;
         public string BodyNoSignature;
         public string Quoted;
         public string SelectedText;
         public string ActiveSentence;
-        public string DocKey;         // 区分不同草稿窗口
+        public string DocKey;
     }
 
     public class ReplaceOutcome
@@ -37,6 +36,9 @@ namespace MailPolishDesktop
     {
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT { public int X, Y; }
 
         [StructLayout(LayoutKind.Sequential)]
         public struct GUITHREADINFO
@@ -54,9 +56,6 @@ namespace MailPolishDesktop
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
-        [StructLayout(LayoutKind.Sequential)]
-        public struct POINT { public int X, Y; }
-
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
@@ -64,6 +63,7 @@ namespace MailPolishDesktop
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
         [DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
         [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -88,18 +88,13 @@ namespace MailPolishDesktop
             return sb.ToString();
         }
 
-        public static string GetProcessName(IntPtr hwnd)
+        public static string GetProcessNameByPid(uint pid)
         {
-            if (hwnd == IntPtr.Zero) return "";
+            if (pid == 0) return "";
             try
             {
-                uint pid;
-                GetWindowThreadProcessId(hwnd, out pid);
-                if (pid == 0) return "";
                 using (var p = Process.GetProcessById((int)pid))
-                {
                     return p.ProcessName ?? "";
-                }
             }
             catch { return ""; }
         }
@@ -113,7 +108,16 @@ namespace MailPolishDesktop
     public class OutlookBridge
     {
         private readonly int _ownPid = Process.GetCurrentProcess().Id;
-        private DateTime _lastComRead = DateTime.MinValue;
+
+        // 轻量缓存：避免每次轮询查询内核进程表、枚举子窗口或打扰 Outlook COM 线程
+        private uint _cachedPid = 0;
+        private string _cachedProcName = "";
+        private IntPtr _cachedFgForEditor = IntPtr.Zero;
+        private IntPtr _cachedEditorHwnd = IntPtr.Zero;
+        private DateTime _lastEditorEnum = DateTime.MinValue;
+        private dynamic _cachedOutlookApp = null;
+        private bool _verifiedComposeForEditor = false;
+        private IntPtr _verifiedEditorHwnd = IntPtr.Zero;
         private OutlookSnapshot _cached;
 
         public OutlookSnapshot LastSnapshot { get { return _cached; } }
@@ -127,9 +131,28 @@ namespace MailPolishDesktop
             return (int)pid == _ownPid;
         }
 
+        public void RefocusLastOutlook()
+        {
+            try
+            {
+                if (_cached != null && _cached.TopHwnd != IntPtr.Zero && NativeWin32.IsWindow(_cached.TopHwnd))
+                    NativeWin32.SetForegroundWindow(_cached.TopHwnd);
+            }
+            catch { }
+        }
+
+        private string GetCachedProcessName(uint pid)
+        {
+            if (pid == _cachedPid && !string.IsNullOrEmpty(_cachedProcName)) return _cachedProcName;
+            _cachedPid = pid;
+            _cachedProcName = NativeWin32.GetProcessNameByPid(pid);
+            return _cachedProcName;
+        }
+
         /// <summary>
-        /// 检测当前前台是否是 Windows 桌面版 Outlook（Classic OUTLOOK.EXE 或 New Outlook olk.exe）。
-        /// readContent=false 时仅更新窗口坐标，耗时极低（<0.1ms）。
+        /// 极轻量状态轮询：
+        /// - readContent = false 时只做纯 Win32 坐标与光标检测（<0.05ms，绝不调用 Outlook COM，不卡打字！）
+        /// - readContent = true 时才通过 COM/UIA 读取邮件正文（仅在切换窗口、停顿检查或用户点击操作时触发）
         /// </summary>
         public OutlookSnapshot Poll(bool readContent)
         {
@@ -140,7 +163,6 @@ namespace MailPolishDesktop
             uint tid = NativeWin32.GetWindowThreadProcessId(fg, out pid);
             if ((int)pid == _ownPid)
             {
-                // 正在操作我们自己的悬浮球或气泡卡片：保持上一次绑定的 Outlook 编辑框坐标
                 if (_cached != null && _cached.EditorHwnd != IntPtr.Zero && NativeWin32.IsWindowVisible(_cached.TopHwnd) && !NativeWin32.IsIconic(_cached.TopHwnd))
                 {
                     NativeWin32.RECT rc;
@@ -150,53 +172,51 @@ namespace MailPolishDesktop
                 return _cached;
             }
 
-            string proc = NativeWin32.GetProcessName(fg);
+            string proc = GetCachedProcessName(pid);
             if (string.Equals(proc, "OUTLOOK", StringComparison.OrdinalIgnoreCase))
-            {
                 return PollClassicOutlook(fg, tid, readContent);
-            }
             if (string.Equals(proc, "olk", StringComparison.OrdinalIgnoreCase))
-            {
                 return PollNewOutlook(fg, readContent);
-            }
             return null;
         }
 
         // ---------------------------------------------------------------------
-        // Classic Outlook（OUTLOOK.EXE）COM + Win32 集成
+        // Classic Outlook（OUTLOOK.EXE）：纯 Win32 追踪 + 按需 COM 读写
         // ---------------------------------------------------------------------
         private OutlookSnapshot PollClassicOutlook(IntPtr fg, uint tid, bool readContent)
         {
-            // 先找编辑区 _WwG 句柄
-            IntPtr editorHwnd = FindClassicEditorHwnd(fg, tid);
-            if (editorHwnd == IntPtr.Zero)
-            {
-                // 如果当前窗口没有 Word 编辑器，说明不在写邮件/回复界面
-                return null;
-            }
+            IntPtr editorHwnd = FindClassicEditorHwndCached(fg, tid);
+            if (editorHwnd == IntPtr.Zero) return null;
 
             NativeWin32.RECT edRect;
             if (!NativeWin32.GetWindowRect(editorHwnd, out edRect) || (edRect.Right - edRect.Left) < 120 || (edRect.Bottom - edRect.Top) < 60)
                 return null;
 
-            bool needCom = readContent || _cached == null || _cached.EditorHwnd != editorHwnd || (DateTime.UtcNow - _lastComRead).TotalMilliseconds > 550;
             Rect caretRect;
             bool hasCaret = TryGetWin32CaretScreenRect(tid, editorHwnd, out caretRect);
 
-            if (!needCom && _cached != null && _cached.IsCompose)
+            // 新出现的编辑窗口只需做一次 COM 校验确认是写邮件而非只读预览；之后非 readContent 时完全跳过 COM！
+            bool editorChanged = _verifiedEditorHwnd != editorHwnd;
+            if (!readContent && !editorChanged)
             {
-                _cached.EditorScreenRect = NativeWin32.ToRect(edRect);
-                if (hasCaret)
+                if (!_verifiedComposeForEditor) return null;
+                if (_cached != null && _cached.EditorHwnd == editorHwnd)
                 {
-                    _cached.HasCaretRect = true;
-                    _cached.CaretScreenRect = caretRect;
+                    _cached.EditorScreenRect = NativeWin32.ToRect(edRect);
+                    _cached.TopHwnd = fg;
+                    if (hasCaret)
+                    {
+                        _cached.HasCaretRect = true;
+                        _cached.CaretScreenRect = caretRect;
+                    }
+                    return _cached;
                 }
-                return _cached;
             }
 
-            _lastComRead = DateTime.UtcNow;
             var snap = ReadClassicCom(fg, editorHwnd, NativeWin32.ToRect(edRect), hasCaret, caretRect);
-            if (snap != null && snap.IsCompose)
+            _verifiedEditorHwnd = editorHwnd;
+            _verifiedComposeForEditor = (snap != null && snap.IsCompose);
+            if (_verifiedComposeForEditor)
             {
                 _cached = snap;
                 return snap;
@@ -204,9 +224,50 @@ namespace MailPolishDesktop
             return null;
         }
 
-        /// <summary>
-        /// 第一层极速光标定位（<0.05ms，零 COM 开销）：通过 Win32 GetGUIThreadInfo + ClientToScreen 获取闪烁光标的精确物理屏幕坐标。
-        /// </summary>
+        private IntPtr FindClassicEditorHwndCached(IntPtr fg, uint tid)
+        {
+            var gti = new NativeWin32.GUITHREADINFO { cbSize = Marshal.SizeOf(typeof(NativeWin32.GUITHREADINFO)) };
+            if (NativeWin32.GetGUIThreadInfo(tid, ref gti) && gti.hwndFocus != IntPtr.Zero)
+            {
+                if (gti.hwndFocus == _cachedEditorHwnd && NativeWin32.IsWindowVisible(_cachedEditorHwnd))
+                    return _cachedEditorHwnd;
+                if (NativeWin32.GetWindowClass(gti.hwndFocus) == "_WwG")
+                {
+                    _cachedFgForEditor = fg;
+                    _cachedEditorHwnd = gti.hwndFocus;
+                    return _cachedEditorHwnd;
+                }
+            }
+
+            if (fg == _cachedFgForEditor && _cachedEditorHwnd != IntPtr.Zero && NativeWin32.IsWindowVisible(_cachedEditorHwnd))
+                return _cachedEditorHwnd;
+
+            // 限流 EnumChildWindows：最多每 800ms 枚举一次
+            if (fg == _cachedFgForEditor && (DateTime.UtcNow - _lastEditorEnum).TotalMilliseconds < 800)
+                return _cachedEditorHwnd;
+
+            _lastEditorEnum = DateTime.UtcNow;
+            _cachedFgForEditor = fg;
+            IntPtr best = IntPtr.Zero;
+            int bestArea = 0;
+            NativeWin32.EnumChildWindows(fg, (child, lp) =>
+            {
+                if (!NativeWin32.IsWindowVisible(child)) return true;
+                if (NativeWin32.GetWindowClass(child) == "_WwG")
+                {
+                    NativeWin32.RECT r;
+                    if (NativeWin32.GetWindowRect(child, out r))
+                    {
+                        int area = Math.Max(0, r.Right - r.Left) * Math.Max(0, r.Bottom - r.Top);
+                        if (area > bestArea) { bestArea = area; best = child; }
+                    }
+                }
+                return true;
+            }, IntPtr.Zero);
+            _cachedEditorHwnd = best;
+            return best;
+        }
+
         private static bool TryGetWin32CaretScreenRect(uint tid, IntPtr editorHwnd, out Rect screenRect)
         {
             screenRect = Rect.Empty;
@@ -214,10 +275,8 @@ namespace MailPolishDesktop
             if (!NativeWin32.GetGUIThreadInfo(tid, ref gti)) return false;
             IntPtr caretHwnd = gti.hwndCaret != IntPtr.Zero ? gti.hwndCaret : gti.hwndFocus;
             if (caretHwnd == IntPtr.Zero) return false;
-            // 必须是在 Outlook Word 编辑区 _WwG 里（避免光标在主题栏/收件人栏时误跟踪）
             if (caretHwnd != editorHwnd && NativeWin32.GetWindowClass(caretHwnd) != "_WwG") return false;
 
-            int cw = gti.rcCaret.Right - gti.rcCaret.Left;
             int ch = gti.rcCaret.Bottom - gti.rcCaret.Top;
             if (ch <= 0 || ch > 200) return false;
 
@@ -228,18 +287,13 @@ namespace MailPolishDesktop
             NativeWin32.RECT ed;
             if (NativeWin32.GetWindowRect(editorHwnd, out ed))
             {
-                // 校验光标确实在当前编辑区可视区域内（避免滚出屏幕外的无效坐标）
                 if (p1.X < ed.Left - 8 || p2.X > ed.Right + 8 || p2.Y < ed.Top - 8 || p1.Y > ed.Bottom + 8)
                     return false;
             }
-
             screenRect = new Rect(p1.X, p1.Y, Math.Max(2, p2.X - p1.X), Math.Max(14, p2.Y - p1.Y));
             return true;
         }
 
-        /// <summary>
-        /// 第二层光标/选区末尾定位：Classic Outlook Word COM GetPoint（选区或 Win32 暂未报告光标时兜底）
-        /// </summary>
         private static bool TryGetWordSelectionEndScreenRect(dynamic doc, Rect edRect, out Rect screenRect)
         {
             screenRect = Rect.Empty;
@@ -257,38 +311,26 @@ namespace MailPolishDesktop
                 screenRect = new Rect(left, top, Math.Max(2, width), Math.Max(14, height));
                 return true;
             }
-            catch
-            {
-                return false;
-            }
+            catch { return false; }
         }
 
-        private IntPtr FindClassicEditorHwnd(IntPtr fg, uint tid)
+        private dynamic GetOutlookApp()
         {
-            var gti = new NativeWin32.GUITHREADINFO { cbSize = Marshal.SizeOf(typeof(NativeWin32.GUITHREADINFO)) };
-            if (NativeWin32.GetGUIThreadInfo(tid, ref gti) && gti.hwndFocus != IntPtr.Zero)
+            if (_cachedOutlookApp != null)
             {
-                if (NativeWin32.GetWindowClass(gti.hwndFocus) == "_WwG")
-                    return gti.hwndFocus;
-            }
-            // 即便光标当前在主题栏或收件人栏，也在当前 Outlook 窗口里寻找可见的 _WwG 编辑区
-            IntPtr best = IntPtr.Zero;
-            int bestArea = 0;
-            NativeWin32.EnumChildWindows(fg, (child, lp) =>
-            {
-                if (!NativeWin32.IsWindowVisible(child)) return true;
-                if (NativeWin32.GetWindowClass(child) == "_WwG")
+                try
                 {
-                    NativeWin32.RECT r;
-                    if (NativeWin32.GetWindowRect(child, out r))
-                    {
-                        int area = Math.Max(0, r.Right - r.Left) * Math.Max(0, r.Bottom - r.Top);
-                        if (area > bestArea) { bestArea = area; best = child; }
-                    }
+                    var _ = _cachedOutlookApp.Version;
+                    return _cachedOutlookApp;
                 }
-                return true;
-            }, IntPtr.Zero);
-            return best;
+                catch { _cachedOutlookApp = null; }
+            }
+            try
+            {
+                _cachedOutlookApp = Marshal.GetActiveObject("Outlook.Application");
+                return _cachedOutlookApp;
+            }
+            catch { return null; }
         }
 
         private bool TryGetActiveWordEditor(out dynamic doc, out string subject, out string docKey)
@@ -298,34 +340,32 @@ namespace MailPolishDesktop
             docKey = "";
             try
             {
-                dynamic app = Marshal.GetActiveObject("Outlook.Application");
+                dynamic app = GetOutlookApp();
                 if (app == null) return false;
                 dynamic activeWin = app.ActiveWindow();
                 if (activeWin == null) return false;
 
-                // 判断是 Inspector（独立写邮件/弹出回复窗口）还是 Explorer（主窗口内联回复）
                 int winClass = 0;
                 try { winClass = (int)activeWin.Class; } catch { }
 
-                // olInspector = 35, olExplorer = 34
-                if (winClass == 35)
+                if (winClass == 35) // olInspector
                 {
                     dynamic item = activeWin.CurrentItem;
                     if (item == null) return false;
                     bool sent = false;
                     try { sent = (bool)item.Sent; } catch { }
-                    if (sent) return false; // 只是阅读已收到邮件，非编辑状态
+                    if (sent) return false;
                     try { subject = (string)(item.Subject ?? ""); } catch { }
                     doc = activeWin.WordEditor;
                     if (doc == null) return false;
-                    try { docKey = "insp:" + (activeWin.Caption ?? "") + ":" + doc.GetHashCode(); } catch { docKey = "insp"; }
+                    try { docKey = "insp:" + (activeWin.Caption ?? ""); } catch { docKey = "insp"; }
                     return true;
                 }
-                if (winClass == 34)
+                if (winClass == 34) // olExplorer
                 {
                     dynamic inlineItem = null;
                     try { inlineItem = activeWin.ActiveInlineResponse; } catch { }
-                    if (inlineItem == null) return false; // 主窗口没有打开内联回复
+                    if (inlineItem == null) return false;
                     try { subject = (string)(inlineItem.Subject ?? ""); } catch { }
                     try { doc = activeWin.ActiveInlineResponseWordEditor; } catch { }
                     if (doc == null) return false;
@@ -336,6 +376,7 @@ namespace MailPolishDesktop
             }
             catch
             {
+                _cachedOutlookApp = null;
                 return false;
             }
         }
@@ -364,35 +405,11 @@ namespace MailPolishDesktop
                 string bodyNoSig = TextUtil.StripSignature(parts.Mine);
 
                 string selText = "";
-                string activeSent = "";
                 try
                 {
-                    dynamic wordApp = doc.Application;
-                    dynamic sel = wordApp.Selection;
-                    if (sel != null)
-                    {
-                        int sStart = (int)sel.Start;
-                        int sEnd = (int)sel.End;
-                        if (sEnd > sStart)
-                        {
-                            selText = TextUtil.ToLF((string)(sel.Text ?? "")).Trim();
-                        }
-                        // 读取光标所在句子（仅限在「我写的部分」内）
-                        if (sStart <= parts.MineEndOffset + 4)
-                        {
-                            try
-                            {
-                                dynamic sents = sel.Sentences;
-                                if (sents != null && (int)sents.Count >= 1)
-                                {
-                                    string curS = TextUtil.ToLF((string)(sents[1].Text ?? "")).Trim();
-                                    // 去掉行首项目符号
-                                    if (TextUtil.IsCheckableEnglish(curS)) activeSent = curS;
-                                }
-                            }
-                            catch { }
-                        }
-                    }
+                    dynamic sel = doc.Application.Selection;
+                    if (sel != null && (int)sel.End > (int)sel.Start)
+                        selText = TextUtil.ToLF((string)(sel.Text ?? "")).Trim();
                 }
                 catch { }
 
@@ -410,18 +427,15 @@ namespace MailPolishDesktop
                     BodyNoSignature = bodyNoSig ?? "",
                     Quoted = parts.Quoted ?? "",
                     SelectedText = selText ?? "",
-                    ActiveSentence = activeSent ?? "",
+                    ActiveSentence = "",
                     DocKey = docKey + "|" + editorHwnd.ToInt64()
                 };
             }
-            catch
-            {
-                return null;
-            }
+            catch { return null; }
         }
 
         // ---------------------------------------------------------------------
-        // New Outlook（olk.exe）UIAutomation 兼容支持
+        // New Outlook（olk.exe）UIAutomation
         // ---------------------------------------------------------------------
         private OutlookSnapshot PollNewOutlook(IntPtr fg, bool readContent)
         {
@@ -436,14 +450,13 @@ namespace MailPolishDesktop
                 object vpObj;
                 if (el.TryGetCurrentPattern(ValuePattern.Pattern, out vpObj))
                 {
-                    var vp = (ValuePattern)vpObj;
-                    if (vp.Current.IsReadOnly) return null;
+                    if (((ValuePattern)vpObj).Current.IsReadOnly) return null;
                 }
 
                 var br = el.Current.BoundingRectangle;
                 if (br.IsEmpty || br.Width < 160 || br.Height < 60) return null;
 
-                string full = "";
+                string full = _cached != null ? _cached.FullMine : "";
                 string sel = "";
                 bool hasCaret = false;
                 Rect caretRect = Rect.Empty;
@@ -460,7 +473,7 @@ namespace MailPolishDesktop
                         var sels = tp.GetSelection();
                         if (sels != null && sels.Length > 0)
                         {
-                            sel = (sels[0].GetText(6000) ?? "").Trim();
+                            if (readContent) sel = (sels[0].GetText(6000) ?? "").Trim();
                             var rects = sels[0].GetBoundingRectangles();
                             if (rects != null && rects.Length > 0)
                             {
@@ -497,10 +510,7 @@ namespace MailPolishDesktop
                 _cached = snap;
                 return snap;
             }
-            catch
-            {
-                return null;
-            }
+            catch { return null; }
         }
 
         // ---------------------------------------------------------------------
@@ -514,14 +524,13 @@ namespace MailPolishDesktop
             dynamic doc;
             string subject, docKey;
             if (!TryGetActiveWordEditor(out doc, out subject, out docKey))
-                return new ReplaceOutcome { Ok = false, Message = "未检测到正在编辑的 Outlook 邮件，已为您保留复制功能。" };
+                return new ReplaceOutcome { Ok = false, Message = "未检测到正在编辑的 Outlook 邮件，可点击复制粘贴。" };
 
             try
             {
                 dynamic wordApp = doc.Application;
                 string wordRepl = TextUtil.ToLF(replacement).Trim().Replace("\n", "\r");
 
-                // 1) 如果当前选中的正好是这句话，直接替换选区
                 try
                 {
                     dynamic sel = wordApp.Selection;
@@ -531,13 +540,12 @@ namespace MailPolishDesktop
                         if (TextUtil.Normalize(selTxt) == TextUtil.Normalize(original))
                         {
                             sel.Text = wordRepl;
-                            return new ReplaceOutcome { Ok = true, Message = "已替换选中句子（Outlook 中可按 Ctrl+Z 撤销）" };
+                            return new ReplaceOutcome { Ok = true, Message = "已替换（Outlook 按 Ctrl+Z 可撤销）" };
                         }
                     }
                 }
                 catch { }
 
-                // 2) 在「我写的部分」范围内精确查找并替换，不动下方引用邮件和签名
                 string fullRaw = (string)(doc.Content.Text ?? "");
                 var parts = TextUtil.SplitEmail(fullRaw);
                 int mineLimit = Math.Min((int)doc.Content.End, parts.MineEndOffset + 40);
@@ -545,13 +553,13 @@ namespace MailPolishDesktop
 
                 dynamic foundRange = FindRangeInWord(doc, searchRange, original);
                 if (foundRange == null)
-                    return new ReplaceOutcome { Ok = false, Message = "未在当前草稿里定位到该句（可能刚手动改动过），可先选中再替换或直接复制。" };
+                    return new ReplaceOutcome { Ok = false, Message = "未定位到该句（可能刚修改过），请先选中再替换或直接复制。" };
 
                 StartUndo(wordApp, "MailPolish 替换");
                 try { foundRange.Text = wordRepl; }
                 finally { EndUndo(wordApp); }
 
-                return new ReplaceOutcome { Ok = true, Message = "已原地替换（保留格式，Outlook 中按 Ctrl+Z 可撤销）" };
+                return new ReplaceOutcome { Ok = true, Message = "已原地替换（Outlook 按 Ctrl+Z 可撤销）" };
             }
             catch (Exception ex)
             {
@@ -574,7 +582,6 @@ namespace MailPolishDesktop
                 dynamic wordApp = doc.Application;
                 string cleanWord = TextUtil.ToLF(newText).Trim().Replace("\n", "\r");
 
-                // 如果不是整封替换、或用户明确选中了文字 → 替换选区
                 dynamic sel = wordApp.Selection;
                 bool hasSelection = false;
                 try { hasSelection = sel != null && (int)sel.End > (int)sel.Start; } catch { }
@@ -587,7 +594,6 @@ namespace MailPolishDesktop
                     return new ReplaceOutcome { Ok = true, Message = "已替换选中内容（Ctrl+Z 可撤销）" };
                 }
 
-                // 整封替换：只替换「签名和历史引用之前」的正文部分，完整保留 Outlook 签名、图片和历史往来邮件！
                 string raw = (string)(doc.Content.Text ?? "");
                 var parts = TextUtil.SplitEmail(raw);
                 string mine = parts.Mine;
@@ -596,7 +602,6 @@ namespace MailPolishDesktop
                 int targetEnd = -1;
                 if (sigIdx >= 0)
                 {
-                    // 用签名首行做锚点，精确找到 Word 文档里签名的真实起始位置（不受内嵌图片/表格偏移影响）
                     string sigLine = FirstNonEmptyLine(mine.Substring(sigIdx));
                     if (!string.IsNullOrEmpty(sigLine))
                     {
@@ -623,7 +628,6 @@ namespace MailPolishDesktop
                 }
                 else if (sigIdx < 0 && string.IsNullOrWhiteSpace(parts.Quoted))
                 {
-                    // 全新无签名无引用草稿
                     int end = Math.Max(0, (int)doc.Content.End - 1);
                     replaceRange = doc.Range(0, end);
                 }
@@ -637,13 +641,10 @@ namespace MailPolishDesktop
                 }
 
                 StartUndo(wordApp, "MailPolish 整封改写");
-                try
-                {
-                    replaceRange.Text = appendBlankLine ? (cleanWord + "\r\r") : cleanWord;
-                }
+                try { replaceRange.Text = appendBlankLine ? (cleanWord + "\r\r") : cleanWord; }
                 finally { EndUndo(wordApp); }
 
-                return new ReplaceOutcome { Ok = true, Message = "已替换邮件正文（签名与历史邮件原样保留，Ctrl+Z 可撤销）" };
+                return new ReplaceOutcome { Ok = true, Message = "已替换正文（签名与历史邮件原样保留，Ctrl+Z 可撤销）" };
             }
             catch (Exception ex)
             {
@@ -669,10 +670,10 @@ namespace MailPolishDesktop
                 try
                 {
                     wordApp.Selection.Text = cleanWord;
-                    wordApp.Selection.Collapse(0); // wdCollapseEnd
+                    wordApp.Selection.Collapse(0);
                 }
                 finally { EndUndo(wordApp); }
-                return new ReplaceOutcome { Ok = true, Message = "已插入到 Outlook 光标处（Ctrl+Z 可撤销）" };
+                return new ReplaceOutcome { Ok = true, Message = "已插入 Outlook 光标处（Ctrl+Z 可撤销）" };
             }
             catch (Exception ex)
             {
@@ -697,20 +698,13 @@ namespace MailPolishDesktop
             string clean = TextUtil.ToLF(target).Trim();
             if (clean.Length == 0) return null;
 
-            // Word Find 单次最多 255 字符：短句直接精确查找
             if (clean.Length <= 220)
             {
                 dynamic r = doc.Range(scopeRange.Start, scopeRange.End);
                 dynamic f = r.Find;
-                f.ClearFormatting();
-                f.Forward = true;
-                f.Wrap = 0; // wdFindStop
-                f.MatchCase = false;
-                f.MatchWholeWord = false;
-                f.MatchWildcards = false;
+                f.ClearFormatting(); f.Forward = true; f.Wrap = 0; f.MatchCase = false; f.MatchWholeWord = false; f.MatchWildcards = false;
                 f.Text = clean.Replace("\n", "^p");
                 if ((bool)f.Execute()) return r;
-                // 弯引号兜底
                 f.Text = clean.Replace("'", "’").Replace("\n", "^p");
                 r = doc.Range(scopeRange.Start, scopeRange.End);
                 f = r.Find;
@@ -719,7 +713,6 @@ namespace MailPolishDesktop
                 return null;
             }
 
-            // 长句用首尾锚点定位
             string head = clean.Substring(0, 100);
             string tail = clean.Substring(clean.Length - 100);
             dynamic rHead = FindRangeInWord(doc, scopeRange, head);

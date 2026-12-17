@@ -31,13 +31,15 @@ namespace MailPolishDesktop
         private HwndSource _hotkeySource;
         private const int HotkeyId = 0x4D50;
         private bool _orbManualPinUntilType = false;
-        private Rect _lastTrackedCaret = Rect.Empty;
+        private Rect _rawCaretRect = Rect.Empty;
+        private Rect _settledCaretRect = Rect.Empty;
+        private DateTime _caretLastMovedAt = DateTime.MinValue;
+        private bool _caretPendingMove = false;
+        private bool _caretMovedSinceComCheck = false;
 
         // 实时检查状态
         private string _lastDocKey = "";
         private string _prevBody = null;
-        private DateTime _lastEditAt = DateTime.MinValue;
-        private readonly Dictionary<string, string> _dirty = new Dictionary<string, string>();
         private readonly Dictionary<string, CheckCardResult> _cache = new Dictionary<string, CheckCardResult>();
         private readonly HashSet<string> _checkedClean = new HashSet<string>();
         private readonly HashSet<string> _dismissedKeys = new HashSet<string>();
@@ -82,11 +84,12 @@ namespace MailPolishDesktop
                 }
             }
 
-            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(75) };
+            // 200ms 轻量轮询（纯 Win32 检测，打字期间零 Outlook COM 调用，极低 CPU）
+            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
             _timer.Tick += OnPollTick;
             _timer.Start();
 
-            ShowBalloon("MailPolish 桌面悬浮助手已运行", "在 Outlook 写邮件时悬浮圆球会自动跟随输入光标末尾，也可按 Ctrl+Shift+M 随时唤出。");
+            ShowBalloon("MailPolish 桌面悬浮助手已运行", "在 Outlook 写邮件停顿后迷你圆球会自动轻跟光标末尾，替换后自动收起浮窗。");
         }
 
         private void WireEvents()
@@ -99,22 +102,13 @@ namespace MailPolishDesktop
                 }
                 else
                 {
+                    // 点击时按需读取最新选区与草稿，平时打字零 COM 开销
+                    _bridge.Poll(true);
                     _popover.SwitchTab(_activeCards.Count > 0 ? "check" : "rewrite");
                     _popover.RefreshSourceHint();
                     _popover.PositionNearOrb(_orb);
                     _popover.Show();
                     _popover.Activate();
-                }
-            };
-
-            _orb.OrbHovered += () =>
-            {
-                // 有实时检查建议且气泡未展开时，轻悬停自动弹出 Grammarly 风格气泡卡
-                if (!_popover.IsVisible && _activeCards.Count > 0)
-                {
-                    _popover.SwitchTab("check");
-                    _popover.PositionNearOrb(_orb);
-                    _popover.Show();
                 }
             };
 
@@ -159,6 +153,13 @@ namespace MailPolishDesktop
                 UpdateOrbBadge();
             };
             _popover.PrefsChanged += s => { _settings = s; };
+            _popover.ReplaceSucceeded += () =>
+            {
+                // 替换完成后重置基准草稿，避免把自己刚替换进去的新英文又送去检查一次
+                var latest = _bridge.Poll(true);
+                if (latest != null) _prevBody = latest.BodyNoSignature ?? "";
+                _caretMovedSinceComCheck = false;
+            };
         }
 
         private void SetupTray()
@@ -279,6 +280,7 @@ namespace MailPolishDesktop
         {
             var snap = _bridge.Poll(false);
             bool ownFg = _bridge.IsOwnWindowForeground();
+            var now = DateTime.UtcNow;
 
             if (snap != null && snap.IsCompose)
             {
@@ -287,28 +289,85 @@ namespace MailPolishDesktop
                 if (snap.DocKey != _lastDocKey)
                 {
                     _lastDocKey = snap.DocKey;
+                    _settledCaretRect = Rect.Empty;
+                    _rawCaretRect = Rect.Empty;
+                    _caretPendingMove = false;
+                    _caretMovedSinceComCheck = false;
                     ResetDraftWatcher(snap.BodyNoSignature);
+                }
+
+                // 仅在真正打字光标移动时记录，完全不跟随鼠标移动乱晃
+                if (!ownFg && snap.HasCaretRect && !snap.CaretScreenRect.IsEmpty)
+                {
+                    bool caretMoved = _rawCaretRect.IsEmpty
+                        || Math.Abs(snap.CaretScreenRect.Right - _rawCaretRect.Right) > 2
+                        || Math.Abs(snap.CaretScreenRect.Top - _rawCaretRect.Top) > 2;
+                    if (caretMoved)
+                    {
+                        _rawCaretRect = snap.CaretScreenRect;
+                        _caretLastMovedAt = now;
+                        _caretPendingMove = true;
+                        _caretMovedSinceComCheck = true;
+                        if (_orbManualPinUntilType) _orbManualPinUntilType = false;
+                        // 正在连续打字时微微变淡，绝不打扰视线，且暂不移动图标
+                        if (_settings.FollowCaret) _orb.SetTypingCalm(true);
+                    }
                 }
 
                 if (!_hiddenForSession)
                 {
                     bool firstShow = !_orb.IsVisible;
-                    // 鼠标悬停在圆球上、正在拖动或气泡已展开时冻结位置，避免光标晃动导致点不中
-                    if (!ownFg && !_orb.IsPointerHovering && !_orb.IsUserDragging && !_popover.IsVisible)
+                    if (!ownFg && !_orb.IsPointerHovering && !_orb.IsUserDragging && !_popover.IsVisible && !_orbManualPinUntilType)
                     {
-                        if (_orbManualPinUntilType && snap.HasCaretRect && snap.CaretScreenRect != _lastTrackedCaret)
-                            _orbManualPinUntilType = false;
-                        if (!_orbManualPinUntilType)
-                            PositionOrbForSnapshot(snap, firstShow);
+                        if (firstShow)
+                        {
+                            PositionOrbForSnapshot(snap, true);
+                            if (snap.HasCaretRect) _settledCaretRect = snap.CaretScreenRect;
+                            _caretPendingMove = false;
+                            _orb.Show();
+                        }
+                        else if (_settings.FollowCaret && _caretPendingMove && snap.HasCaretRect)
+                        {
+                            // 打字停顿 420ms 后才移动一次，彻底告别乱晃；微小移动（同行 36px 内）忽略不抖动
+                            double idleCaretMs = (now - _caretLastMovedAt).TotalMilliseconds;
+                            if (idleCaretMs >= 420)
+                            {
+                                _caretPendingMove = false;
+                                _orb.SetTypingCalm(false);
+                                bool needMove = _settledCaretRect.IsEmpty
+                                    || Math.Abs(snap.CaretScreenRect.Top - _settledCaretRect.Top) > 10
+                                    || Math.Abs(snap.CaretScreenRect.Right - _settledCaretRect.Right) > 36;
+                                if (needMove)
+                                {
+                                    _settledCaretRect = snap.CaretScreenRect;
+                                    DockOrbToCaret(snap.CaretScreenRect, snap.EditorScreenRect, false);
+                                }
+                            }
+                        }
+                        else if (!_settings.FollowCaret)
+                        {
+                            _orb.SetTypingCalm(false);
+                            DockOrbToEditor(snap.EditorScreenRect, false);
+                        }
                     }
-                    if (snap.HasCaretRect) _lastTrackedCaret = snap.CaretScreenRect;
-                    if (firstShow) _orb.Show();
-                    if (_popover.IsVisible && !ownFg) _popover.RefreshSourceHint();
+                    else if (firstShow)
+                    {
+                        PositionOrbForSnapshot(snap, true);
+                        _orb.Show();
+                    }
                 }
 
-                if (_settings.LiveEnabled && !string.IsNullOrWhiteSpace(_settings.ApiKey))
+                // 性能优化：平时打字零 COM 调用！只有停顿满 PauseMs 后才按需读取一次草稿做实时检查
+                if (_settings.LiveEnabled && !string.IsNullOrWhiteSpace(_settings.ApiKey) && !_checkingLive && _caretMovedSinceComCheck)
                 {
-                    TrackDraftChanges(snap);
+                    double idleMs = (now - _caretLastMovedAt).TotalMilliseconds;
+                    if (idleMs >= _settings.PauseMs)
+                    {
+                        _caretMovedSinceComCheck = false;
+                        var fresh = _bridge.Poll(true);
+                        if (fresh != null && fresh.IsCompose)
+                            CheckDraftDiffAfterPause(fresh);
+                    }
                 }
             }
             else if (!ownFg)
@@ -321,65 +380,44 @@ namespace MailPolishDesktop
             }
         }
 
+        private void CheckDraftDiffAfterPause(OutlookSnapshot snap)
+        {
+            string curBody = snap.BodyNoSignature ?? "";
+            if (_prevBody == null) { _prevBody = curBody; return; }
+            if (curBody == _prevBody) return;
+
+            var oldSet = new HashSet<string>(TextUtil.SegmentSentences(_prevBody).Select(s => TextUtil.Normalize(s.Text)));
+            var curSents = TextUtil.SegmentSentences(curBody);
+            var newOnes = curSents.Where(s => TextUtil.IsCheckableEnglish(s.Text) && !oldSet.Contains(TextUtil.Normalize(s.Text))).ToList();
+            _prevBody = curBody;
+
+            var present = new HashSet<string>(curSents.Select(s => TextUtil.Normalize(s.Text)));
+            int removed = _activeCards.RemoveAll(c => !present.Contains(TextUtil.Normalize(c.Original)));
+            if (removed > 0)
+            {
+                _popover.SetCheckCards(_activeCards, "");
+                UpdateOrbBadge();
+            }
+
+            if (newOnes.Count == 0 || newOnes.Count > 6) return;
+            var batch = new List<SentenceItem>();
+            foreach (var s in newOnes)
+            {
+                string k = TextUtil.Normalize(s.Text);
+                if (_checkedClean.Contains(k) || _cache.ContainsKey(k) || _dismissedKeys.Contains(k)) continue;
+                batch.Add(new SentenceItem { Text = s.Text });
+                if (batch.Count >= 4) break;
+            }
+            if (batch.Count > 0) RunLiveCheckBatchAsync(batch, snap.Subject, snap.Quoted);
+        }
+
         private void ResetDraftWatcher(string initialBody)
         {
             _prevBody = initialBody ?? "";
-            _dirty.Clear();
             _activeCards.Clear();
             _dismissedKeys.Clear();
             _popover.SetCheckCards(_activeCards, "");
             UpdateOrbBadge();
-        }
-
-        private void TrackDraftChanges(OutlookSnapshot snap)
-        {
-            string curBody = snap.BodyNoSignature ?? "";
-            if (_prevBody == null) { _prevBody = curBody; return; }
-
-            if (curBody != _prevBody)
-            {
-                var oldSet = new HashSet<string>(TextUtil.SegmentSentences(_prevBody).Select(s => TextUtil.Normalize(s.Text)));
-                var curSents = TextUtil.SegmentSentences(curBody);
-                var newOnes = curSents.Where(s => TextUtil.IsCheckableEnglish(s.Text) && !oldSet.Contains(TextUtil.Normalize(s.Text))).ToList();
-                _prevBody = curBody;
-                _lastEditAt = DateTime.UtcNow;
-
-                // 一次粘贴超过 6 句时不自动刷屏，留给用户一键全文检查或改写
-                if (newOnes.Count <= 6)
-                {
-                    foreach (var s in newOnes)
-                    {
-                        string k = TextUtil.Normalize(s.Text);
-                        if (!_checkedClean.Contains(k) && !_cache.ContainsKey(k) && !_dismissedKeys.Contains(k))
-                            _dirty[k] = s.Text;
-                    }
-                }
-
-                // 清理正文里已被删掉的旧建议卡
-                var present = new HashSet<string>(curSents.Select(s => TextUtil.Normalize(s.Text)));
-                int removed = _activeCards.RemoveAll(c => !present.Contains(TextUtil.Normalize(c.Original)));
-                foreach (var k in _dirty.Keys.ToList()) if (!present.Contains(k)) _dirty.Remove(k);
-                if (removed > 0)
-                {
-                    _popover.SetCheckCards(_activeCards, "");
-                    UpdateOrbBadge();
-                }
-                return;
-            }
-
-            if (_dirty.Count == 0 || _checkingLive) return;
-            double idleMs = (DateTime.UtcNow - _lastEditAt).TotalMilliseconds;
-            if (idleMs < _settings.PauseMs) return;
-
-            var batch = new List<SentenceItem>();
-            foreach (var kv in _dirty.ToList())
-            {
-                if (!TextUtil.LooksComplete(kv.Value) && idleMs < _settings.PauseMs * 2) continue;
-                batch.Add(new SentenceItem { Text = kv.Value });
-                _dirty.Remove(kv.Key);
-                if (batch.Count >= 4) break;
-            }
-            if (batch.Count > 0) RunLiveCheckBatchAsync(batch, snap.Subject, snap.Quoted);
         }
 
         private async void RunLiveCheckBatchAsync(List<SentenceItem> batch, string subject, string quoted)
@@ -505,20 +543,18 @@ namespace MailPolishDesktop
             double edRight = editorScreenRect.Right / scale;
             double edBottom = editorScreenRect.Bottom / scale;
 
-            // 圆球窗口 64px（内有 9px 阴影留白 + 46px 实体徽章），+8px 视觉间距约 17px，完全不遮挡末尾文字
-            double targetLeft = cRight + 8;
+            // 迷你圆球窗口 38px（实体 26px + 6px 阴影留白），放在光标右侧 +12px，完全不遮挡文字
+            double targetLeft = cRight + 12;
             double targetTop = cCenterY - (_orb.Height * 0.5);
 
-            // 若光标已快到编辑区最右边，自动移到光标下方一行右侧，避免盖住刚打出的字母
-            if (targetLeft + _orb.Width > edRight - 2)
+            if (targetLeft + _orb.Width > edRight - 4)
             {
-                targetLeft = Math.Max(edLeft + 4, Math.Min(cRight - 10, edRight - _orb.Width - 2));
-                targetTop = cBottom + 2;
-                if (targetTop + _orb.Height > edBottom - 2)
-                    targetTop = Math.Max(edTop + 2, cTop - _orb.Height - 2);
+                targetLeft = Math.Max(edLeft + 4, Math.Min(cRight - 6, edRight - _orb.Width - 4));
+                targetTop = cBottom + 4;
+                if (targetTop + _orb.Height > edBottom - 4)
+                    targetTop = Math.Max(edTop + 4, cTop - _orb.Height - 4);
             }
 
-            // 限制在屏幕工作区和编辑区大致可视范围内
             var scr = Screen.FromPoint(new System.Drawing.Point((int)caretScreenRect.Right, (int)caretScreenRect.Bottom));
             double waL = scr.WorkingArea.Left / scale;
             double waT = scr.WorkingArea.Top / scale;
@@ -527,7 +563,7 @@ namespace MailPolishDesktop
 
             targetLeft = Math.Max(waL + 4, Math.Min(waR - _orb.Width - 4, targetLeft));
             targetTop = Math.Max(waT + 4, Math.Min(waB - _orb.Height - 4, targetTop));
-            ApplyOrbPosition(targetLeft, targetTop, immediate);
+            _orb.MoveToSmooth(targetLeft, targetTop, immediate);
         }
 
         private void DockOrbToEditor(Rect editorScreenRect, bool immediate)
@@ -546,31 +582,7 @@ namespace MailPolishDesktop
 
             left = Math.Max(waL + 4, Math.Min(waR - _orb.Width - 4, left));
             top = Math.Max(waT + 4, Math.Min(waB - _orb.Height - 4, top));
-            ApplyOrbPosition(left, top, immediate);
-        }
-
-        private void ApplyOrbPosition(double targetLeft, double targetTop, bool immediate)
-        {
-            if (immediate || double.IsNaN(_orb.Left) || double.IsNaN(_orb.Top))
-            {
-                _orb.Left = targetLeft;
-                _orb.Top = targetTop;
-                return;
-            }
-            double dx = targetLeft - _orb.Left;
-            double dy = targetTop - _orb.Top;
-            double dist = Math.Sqrt(dx * dx + dy * dy);
-            if (dist < 1.2) return;
-            if (dist < 4.0)
-            {
-                _orb.Left = targetLeft;
-                _orb.Top = targetTop;
-                return;
-            }
-            // 平滑阻尼：逐字打字时丝滑跟随，换行/跳转时快速到位
-            double alpha = dist > 180 ? 0.55 : 0.38;
-            _orb.Left += dx * alpha;
-            _orb.Top += dy * alpha;
+            _orb.MoveToSmooth(left, top, immediate);
         }
 
         private void PlaceOrbDefault()

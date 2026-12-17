@@ -23,8 +23,8 @@ namespace MailPolishDesktop
         public string LastDirection = "multi";
         public string LastScenario = "auto";
         public string LastStrength = "deep";
-        public double OrbOffsetX = -62;
-        public double OrbOffsetY = -62;
+        public double OrbOffsetX = -44;
+        public double OrbOffsetY = -44;
     }
 
     public class UsageStats

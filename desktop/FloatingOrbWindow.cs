@@ -19,7 +19,7 @@ namespace MailPolishDesktop
     }
 
     /// <summary>
-    /// Grammarly 风格的桌面悬浮圆球（带状态圆环、问题数字角标、左下角拖拽握点、不抢占 Outlook 输入焦点）
+    /// 轻量迷你悬浮圆球（26×26 紧凑尺寸，带 BitmapCache 硬件缓存，不打扰打字、不抢占焦点）
     /// </summary>
     public class FloatingOrbWindow : Window
     {
@@ -36,6 +36,8 @@ namespace MailPolishDesktop
         private bool _isMouseDown;
         private bool _isDragging;
         private bool _isHovering;
+        private bool _hasIssues;
+        private bool _typingCalm;
         private MenuItem _followCaretMenuItem;
         private Point _dragStartScreen;
         private double _startLeft;
@@ -46,15 +48,14 @@ namespace MailPolishDesktop
         public bool IsUserDragging { get { return _isDragging || _isMouseDown; } }
 
         public event Action OrbClicked;
-        public event Action OrbHovered;
         public event Action<double, double> OrbDragged;
         public event Action<string> MenuAction;
 
         public FloatingOrbWindow(ThemeColors theme)
         {
             _theme = theme;
-            Width = 64;
-            Height = 64;
+            Width = 38;
+            Height = 38;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
             Background = Brushes.Transparent;
@@ -63,54 +64,53 @@ namespace MailPolishDesktop
             ResizeMode = ResizeMode.NoResize;
             ShowActivated = false;
 
-            var root = new Grid { Width = 64, Height = 64, Background = Brushes.Transparent };
-            _hoverScale = new ScaleTransform(1.0, 1.0, 32, 32);
+            var root = new Grid { Width = 38, Height = 38, Background = Brushes.Transparent };
+            _hoverScale = new ScaleTransform(1.0, 1.0, 19, 19);
             root.RenderTransform = _hoverScale;
 
-            // 外层胶囊圆角形（复刻 Grammarly 左下微方带拖拽点 + 圆形主体的经典造型）
+            // 紧凑 26×26 迷你胶囊圆球，启用 BitmapCache 避免重复软件模糊渲染
             _outerBadge = new Border
             {
-                Width = 46,
-                Height = 46,
-                CornerRadius = new CornerRadius(23, 23, 23, 7),
+                Width = 26,
+                Height = 26,
+                CornerRadius = new CornerRadius(13, 13, 13, 4.5),
                 Background = theme.OrbOuter,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 Cursor = Cursors.Hand,
+                CacheMode = new BitmapCache(2.0),
                 Effect = new DropShadowEffect
                 {
                     Color = Colors.Black,
-                    BlurRadius = 12,
-                    ShadowDepth = 2.5,
-                    Opacity = 0.28,
+                    BlurRadius = 7,
+                    ShadowDepth = 1.5,
+                    Opacity = 0.22,
                     Direction = 270
                 }
             };
 
-            var badgeCanvas = new Grid { Width = 46, Height = 46 };
+            var badgeCanvas = new Grid { Width = 26, Height = 26 };
 
-            // 彩色状态外环
             _statusRing = new Ellipse
             {
-                Width = 36,
-                Height = 36,
-                Stroke = ThemeColors.BrushOf("#6B8BFF"),
-                StrokeThickness = 3.2,
+                Width = 20,
+                Height = 20,
+                Stroke = ThemeColors.BrushOf("#5B82FA"),
+                StrokeThickness = 2.2,
                 Fill = Brushes.Transparent,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
             badgeCanvas.Children.Add(_statusRing);
 
-            // 检查中的旋转虚线弧
-            _spinRotate = new RotateTransform(0, 18, 18);
+            _spinRotate = new RotateTransform(0, 10, 10);
             _spinArc = new Ellipse
             {
-                Width = 36,
-                Height = 36,
+                Width = 20,
+                Height = 20,
                 Stroke = ThemeColors.BrushOf("#4F46E5"),
-                StrokeThickness = 3.2,
-                StrokeDashArray = new DoubleCollection { 4, 5 },
+                StrokeThickness = 2.2,
+                StrokeDashArray = new DoubleCollection { 3, 4 },
                 Fill = Brushes.Transparent,
                 RenderTransform = _spinRotate,
                 Visibility = Visibility.Collapsed,
@@ -119,41 +119,39 @@ namespace MailPolishDesktop
             };
             badgeCanvas.Children.Add(_spinArc);
 
-            // 内圆盘
             _innerDisk = new Ellipse
             {
-                Width = 28,
-                Height = 28,
+                Width = 15.5,
+                Height = 15.5,
                 Fill = theme.OrbInner,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
             badgeCanvas.Children.Add(_innerDisk);
 
-            // 居中数字或图标
             _centerText = new TextBlock
             {
                 Text = "✦",
                 FontFamily = new FontFamily("Segoe UI"),
                 FontWeight = FontWeights.Bold,
-                FontSize = 15,
+                FontSize = 9.5,
                 Foreground = theme.Primary,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextAlignment = TextAlignment.Center,
-                Margin = new Thickness(0, -1, 0, 0)
+                Margin = new Thickness(0, -0.5, 0, 0)
             };
             badgeCanvas.Children.Add(_centerText);
 
-            // 左下角 6 个微小拖拽圆点（Grammarly 经典视觉标识）
-            _gripDots = new Canvas { Width = 46, Height = 46, IsHitTestVisible = false };
-            double[] gx = { 4.5, 7.2, 9.9 };
-            double[] gy = { 37.5, 40.2 };
+            // 极微左下 4 点握柄
+            _gripDots = new Canvas { Width = 26, Height = 26, IsHitTestVisible = false };
+            double[] gx = { 2.6, 4.4 };
+            double[] gy = { 20.6, 22.4 };
             for (int r = 0; r < gy.Length; r++)
             {
                 for (int c = 0; c < gx.Length; c++)
                 {
-                    var dot = new Ellipse { Width = 1.6, Height = 1.6, Fill = theme.OrbGrip, Opacity = 0.85 };
+                    var dot = new Ellipse { Width = 1.1, Height = 1.1, Fill = theme.OrbGrip, Opacity = 0.78 };
                     Canvas.SetLeft(dot, gx[c]);
                     Canvas.SetTop(dot, gy[r]);
                     _gripDots.Children.Add(dot);
@@ -165,7 +163,7 @@ namespace MailPolishDesktop
             root.Children.Add(_outerBadge);
             Content = root;
 
-            ToolTip = "MailPolish · 点击展开润色与多方向改写（可拖动）";
+            ToolTip = "MailPolish · 点击展开改写/检查（可拖动，右键切换位置）";
             SetupInteractions();
             SetupContextMenu();
             SourceInitialized += OnSourceInitialized;
@@ -183,17 +181,21 @@ namespace MailPolishDesktop
             _outerBadge.MouseEnter += (s, e) =>
             {
                 _isHovering = true;
-                AnimateScale(1.07);
-                if (OrbHovered != null) OrbHovered();
+                AnimateScale(1.12);
+                UpdateCalmOpacity();
             };
             _outerBadge.MouseLeave += (s, e) =>
             {
                 _isHovering = false;
                 AnimateScale(1.0);
+                UpdateCalmOpacity();
             };
 
             _outerBadge.MouseLeftButtonDown += (s, e) =>
             {
+                // 取消正在进行的位移动画，让拖拽丝滑跟手
+                BeginAnimation(LeftProperty, null);
+                BeginAnimation(TopProperty, null);
                 _isMouseDown = true;
                 _isDragging = false;
                 _dragStartScreen = PointToScreen(e.GetPosition(this));
@@ -261,9 +263,45 @@ namespace MailPolishDesktop
             if (_followCaretMenuItem != null) _followCaretMenuItem.IsChecked = follow;
         }
 
+        public void SetTypingCalm(bool calm)
+        {
+            if (_typingCalm == calm) return;
+            _typingCalm = calm;
+            UpdateCalmOpacity();
+        }
+
+        private void UpdateCalmOpacity()
+        {
+            double target = (_isHovering || _hasIssues) ? 1.0 : (_typingCalm ? 0.45 : 0.78);
+            var anim = new DoubleAnimation(target, TimeSpan.FromMilliseconds(160));
+            _outerBadge.BeginAnimation(OpacityProperty, anim);
+        }
+
+        /// <summary>
+        /// 一次性缓动定位（仅在光标停顿稳定后触发一次，避免逐帧抖动与 CPU 消耗）
+        /// </summary>
+        public void MoveToSmooth(double targetLeft, double targetTop, bool immediate)
+        {
+            if (immediate || double.IsNaN(Left) || double.IsNaN(Top))
+            {
+                BeginAnimation(LeftProperty, null);
+                BeginAnimation(TopProperty, null);
+                Left = targetLeft;
+                Top = targetTop;
+                return;
+            }
+            if (Math.Abs(Left - targetLeft) < 2 && Math.Abs(Top - targetTop) < 2) return;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var dur = TimeSpan.FromMilliseconds(160);
+            BeginAnimation(LeftProperty, new DoubleAnimation(targetLeft, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+            BeginAnimation(TopProperty, new DoubleAnimation(targetTop, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+            Left = targetLeft;
+            Top = targetTop;
+        }
+
         private void AnimateScale(double to)
         {
-            var anim = new DoubleAnimation(to, TimeSpan.FromMilliseconds(120));
+            var anim = new DoubleAnimation(to, TimeSpan.FromMilliseconds(110));
             _hoverScale.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
             _hoverScale.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
         }
@@ -283,44 +321,47 @@ namespace MailPolishDesktop
         public void SetState(OrbVisualState state, int issueCount, string primaryCategoryType)
         {
             StopSpin();
+            _hasIssues = (state == OrbVisualState.Issues && issueCount > 0);
             if (state == OrbVisualState.Checking)
             {
                 _statusRing.Stroke = ThemeColors.BrushOf("#93B4FF");
                 _spinArc.Visibility = Visibility.Visible;
-                _centerText.Text = "…";
-                _centerText.FontSize = 14;
+                _centerText.Text = "·";
+                _centerText.FontSize = 11;
                 _centerText.Foreground = _theme.Primary;
                 StartSpin();
-                ToolTip = "MailPolish · DeepSeek Flash 正在分析…";
+                ToolTip = "MailPolish · 正在检查…";
+                UpdateCalmOpacity();
                 return;
             }
 
             _spinArc.Visibility = Visibility.Collapsed;
-            if (state == OrbVisualState.Issues && issueCount > 0)
+            if (_hasIssues)
             {
                 string colorHex = AiClient.IssueCategoryColor(primaryCategoryType);
                 _statusRing.Stroke = ThemeColors.BrushOf(colorHex);
                 _centerText.Text = issueCount > 9 ? "9+" : issueCount.ToString();
-                _centerText.FontSize = issueCount > 9 ? 12.5 : 15;
+                _centerText.FontSize = issueCount > 9 ? 8.5 : 10;
                 _centerText.Foreground = _theme.Text;
-                ToolTip = "MailPolish · 发现 " + issueCount + " 处可优化表达（点击查看或改写）";
+                ToolTip = "MailPolish · " + issueCount + " 处建议（点击查看或改写）";
             }
             else if (state == OrbVisualState.Clean)
             {
                 _statusRing.Stroke = ThemeColors.BrushOf("#10B981");
                 _centerText.Text = "✓";
-                _centerText.FontSize = 15;
+                _centerText.FontSize = 10;
                 _centerText.Foreground = ThemeColors.BrushOf("#10B981");
-                ToolTip = "MailPolish · 语法清晰，点击可进行多方向专业改写";
+                ToolTip = "MailPolish · 表达清晰，点击可进行多方向改写";
             }
             else
             {
                 _statusRing.Stroke = ThemeColors.BrushOf("#5B82FA");
                 _centerText.Text = "✦";
-                _centerText.FontSize = 15;
+                _centerText.FontSize = 9.5;
                 _centerText.Foreground = _theme.Primary;
-                ToolTip = "MailPolish · 点击展开 DeepSeek Flash 润色与专业改写";
+                ToolTip = "MailPolish · 点击展开 DeepSeek Flash 改写";
             }
+            UpdateCalmOpacity();
         }
 
         private void StartSpin()
