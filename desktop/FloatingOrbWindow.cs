@@ -19,25 +19,29 @@ namespace MailPolishDesktop
     }
 
     /// <summary>
-    /// 轻量迷你悬浮圆球（26×26 紧凑尺寸，带 BitmapCache 硬件缓存，不打扰打字、不抢占焦点）
+    /// 静稳角落停靠胶囊（参考 Grammarly / Copilot 桌面端：固定在 Outlook 编辑区右下角，
+    /// 打字全程纹丝不动、零闪烁、不遮字；悬停时轻柔展开「✨ 改写」「中→英」快捷入口）
     /// </summary>
     public class FloatingOrbWindow : Window
     {
-        private readonly Border _outerBadge;
+        private readonly Border _pillBorder;
+        private readonly StackPanel _hoverActions;
         private readonly Ellipse _statusRing;
         private readonly Ellipse _spinArc;
         private readonly RotateTransform _spinRotate;
         private readonly Ellipse _innerDisk;
         private readonly TextBlock _centerText;
-        private readonly Canvas _gripDots;
-        private readonly ScaleTransform _hoverScale;
+        private readonly TextBlock _issueHintText;
+        private readonly Button _btnQuickRewrite;
+        private readonly Button _btnQuickChinese;
+        private readonly Border _divider;
         private Storyboard _spinStory;
+        private MenuItem _selBarMenuItem;
 
         private bool _isMouseDown;
         private bool _isDragging;
         private bool _isHovering;
         private bool _hasIssues;
-        private MenuItem _followCaretMenuItem;
         private Point _dragStartScreen;
         private double _startLeft;
         private double _startTop;
@@ -47,14 +51,16 @@ namespace MailPolishDesktop
         public bool IsUserDragging { get { return _isDragging || _isMouseDown; } }
 
         public event Action OrbClicked;
+        public event Action QuickRewriteClicked;
+        public event Action QuickChineseClicked;
         public event Action<double, double> OrbDragged;
         public event Action<string> MenuAction;
 
         public FloatingOrbWindow(ThemeColors theme)
         {
             _theme = theme;
-            Width = 38;
-            Height = 38;
+            Height = 46;
+            SizeToContent = SizeToContent.Width;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
             Background = Brushes.Transparent;
@@ -63,50 +69,88 @@ namespace MailPolishDesktop
             ResizeMode = ResizeMode.NoResize;
             ShowActivated = false;
 
-            var root = new Grid { Width = 38, Height = 38, Background = Brushes.Transparent };
-            _hoverScale = new ScaleTransform(1.0, 1.0, 19, 19);
-            root.RenderTransform = _hoverScale;
+            var outerHost = new Grid { Margin = new Thickness(7, 6, 7, 8), Background = Brushes.Transparent };
 
-            // 紧凑 26×26 迷你胶囊圆球，启用 BitmapCache 避免重复软件模糊渲染
-            _outerBadge = new Border
+            _pillBorder = new Border
             {
-                Width = 26,
-                Height = 26,
-                CornerRadius = new CornerRadius(13, 13, 13, 4.5),
-                Background = theme.OrbOuter,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
+                Height = 32,
+                CornerRadius = new CornerRadius(16),
+                Background = theme.Bg,
+                BorderBrush = theme.BorderStrong,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(4, 0, 4, 0),
                 Cursor = Cursors.Hand,
+                Opacity = 0.90,
                 CacheMode = new BitmapCache(2.0),
                 Effect = new DropShadowEffect
                 {
                     Color = Colors.Black,
-                    BlurRadius = 7,
-                    ShadowDepth = 1.5,
-                    Opacity = 0.22,
+                    BlurRadius = 10,
+                    ShadowDepth = 2,
+                    Opacity = theme.IsDark ? 0.42 : 0.16,
                     Direction = 270
                 }
             };
 
-            var badgeCanvas = new Grid { Width = 26, Height = 26 };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
+            // 左侧：悬停时优雅展开的快捷动作（从右向左自然展开，贴合右下角锚点）
+            _hoverActions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed
+            };
+            _btnQuickRewrite = MakeMicroAction("✨ 改写", true);
+            _btnQuickRewrite.Click += (s, e) => { e.Handled = true; if (QuickRewriteClicked != null) QuickRewriteClicked(); };
+            _btnQuickChinese = MakeMicroAction("中→英", false);
+            _btnQuickChinese.Click += (s, e) => { e.Handled = true; if (QuickChineseClicked != null) QuickChineseClicked(); };
+            _divider = new Border
+            {
+                Width = 1,
+                Height = 14,
+                Background = theme.Border,
+                Margin = new Thickness(4, 0, 5, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _hoverActions.Children.Add(_btnQuickRewrite);
+            _hoverActions.Children.Add(_btnQuickChinese);
+            _hoverActions.Children.Add(_divider);
+            row.Children.Add(_hoverActions);
+
+            // 问题数量文字提示（仅发现建议时显示）
+            _issueHintText = new TextBlock
+            {
+                Text = "",
+                FontFamily = new FontFamily("Segoe UI Variable, Segoe UI, Microsoft YaHei UI"),
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = theme.TextSoft,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(5, 0, 5, 0),
+                Visibility = Visibility.Collapsed
+            };
+            row.Children.Add(_issueHintText);
+
+            // 右侧主徽章（固定 24×24 圆形状态环）
+            var badge = new Grid { Width = 24, Height = 24, VerticalAlignment = VerticalAlignment.Center };
             _statusRing = new Ellipse
             {
-                Width = 20,
-                Height = 20,
-                Stroke = ThemeColors.BrushOf("#5B82FA"),
+                Width = 22,
+                Height = 22,
+                Stroke = ThemeColors.BrushOf("#3B6CE7"),
                 StrokeThickness = 2.2,
                 Fill = Brushes.Transparent,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            badgeCanvas.Children.Add(_statusRing);
+            badge.Children.Add(_statusRing);
 
-            _spinRotate = new RotateTransform(0, 10, 10);
+            _spinRotate = new RotateTransform(0, 11, 11);
             _spinArc = new Ellipse
             {
-                Width = 20,
-                Height = 20,
+                Width = 22,
+                Height = 22,
                 Stroke = ThemeColors.BrushOf("#4F46E5"),
                 StrokeThickness = 2.2,
                 StrokeDashArray = new DoubleCollection { 3, 4 },
@@ -116,56 +160,74 @@ namespace MailPolishDesktop
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            badgeCanvas.Children.Add(_spinArc);
+            badge.Children.Add(_spinArc);
 
             _innerDisk = new Ellipse
             {
-                Width = 15.5,
-                Height = 15.5,
-                Fill = theme.OrbInner,
+                Width = 17,
+                Height = 17,
+                Fill = theme.Bg,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            badgeCanvas.Children.Add(_innerDisk);
+            badge.Children.Add(_innerDisk);
 
             _centerText = new TextBlock
             {
                 Text = "✦",
                 FontFamily = new FontFamily("Segoe UI"),
                 FontWeight = FontWeights.Bold,
-                FontSize = 9.5,
+                FontSize = 10.5,
                 Foreground = theme.Primary,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextAlignment = TextAlignment.Center,
                 Margin = new Thickness(0, -0.5, 0, 0)
             };
-            badgeCanvas.Children.Add(_centerText);
+            badge.Children.Add(_centerText);
+            row.Children.Add(badge);
 
-            // 极微左下 4 点握柄
-            _gripDots = new Canvas { Width = 26, Height = 26, IsHitTestVisible = false };
-            double[] gx = { 2.6, 4.4 };
-            double[] gy = { 20.6, 22.4 };
-            for (int r = 0; r < gy.Length; r++)
-            {
-                for (int c = 0; c < gx.Length; c++)
-                {
-                    var dot = new Ellipse { Width = 1.1, Height = 1.1, Fill = theme.OrbGrip, Opacity = 0.78 };
-                    Canvas.SetLeft(dot, gx[c]);
-                    Canvas.SetTop(dot, gy[r]);
-                    _gripDots.Children.Add(dot);
-                }
-            }
-            badgeCanvas.Children.Add(_gripDots);
+            _pillBorder.Child = row;
+            outerHost.Children.Add(_pillBorder);
+            Content = outerHost;
 
-            _outerBadge.Child = badgeCanvas;
-            root.Children.Add(_outerBadge);
-            Content = root;
-
-            ToolTip = "MailPolish · 点击展开改写/检查（可拖动，右键切换位置）";
+            ToolTip = "MailPolish · 静稳角落助手（点击打开，右键设置，拖动调整角落位置）";
             SetupInteractions();
             SetupContextMenu();
             SourceInitialized += OnSourceInitialized;
+        }
+
+        private Button MakeMicroAction(string text, bool accent)
+        {
+            var tpl = new ControlTemplate(typeof(Button));
+            var bd = new FrameworkElementFactory(typeof(Border));
+            bd.Name = "bd";
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(11));
+            bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
+            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+            bd.AppendChild(cp);
+            tpl.VisualTree = bd;
+            var hv = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            hv.Setters.Add(new Setter(UIElement.OpacityProperty, 0.85, "bd"));
+            tpl.Triggers.Add(hv);
+
+            return new Button
+            {
+                Content = text,
+                FontFamily = new FontFamily("Segoe UI Variable, Segoe UI, Microsoft YaHei UI"),
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Padding = new Thickness(8, 3, 8, 3),
+                Margin = new Thickness(2, 0, 2, 0),
+                Background = accent ? _theme.PrimarySoft : Brushes.Transparent,
+                Foreground = accent ? _theme.Primary : _theme.TextSoft,
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand,
+                Template = tpl
+            };
         }
 
         private void OnSourceInitialized(object sender, EventArgs e)
@@ -177,33 +239,40 @@ namespace MailPolishDesktop
 
         private void SetupInteractions()
         {
-            _outerBadge.MouseEnter += (s, e) =>
+            MouseEnter += (s, e) =>
             {
                 _isHovering = true;
-                AnimateScale(1.12);
-                UpdateCalmOpacity();
+                double rightEdge = Left + ActualWidth;
+                _hoverActions.Visibility = Visibility.Visible;
+                _pillBorder.Opacity = 1.0;
+                UpdateLayout();
+                // 保持右侧边缘对齐，向左优雅舒展
+                if (!double.IsNaN(rightEdge) && rightEdge > 0 && ActualWidth > 0)
+                    Left = Math.Max(4, rightEdge - ActualWidth);
             };
-            _outerBadge.MouseLeave += (s, e) =>
+            MouseLeave += (s, e) =>
             {
                 _isHovering = false;
-                AnimateScale(1.0);
-                UpdateCalmOpacity();
+                double rightEdge = Left + ActualWidth;
+                _hoverActions.Visibility = Visibility.Collapsed;
+                _pillBorder.Opacity = _hasIssues ? 0.98 : 0.88;
+                UpdateLayout();
+                if (!double.IsNaN(rightEdge) && rightEdge > 0 && ActualWidth > 0)
+                    Left = Math.Max(4, rightEdge - ActualWidth);
             };
 
-            _outerBadge.MouseLeftButtonDown += (s, e) =>
+            _pillBorder.MouseLeftButtonDown += (s, e) =>
             {
-                // 取消正在进行的位移动画，让拖拽丝滑跟手
-                BeginAnimation(LeftProperty, null);
-                BeginAnimation(TopProperty, null);
+                if (e.OriginalSource is Button) return;
                 _isMouseDown = true;
                 _isDragging = false;
                 _dragStartScreen = PointToScreen(e.GetPosition(this));
                 _startLeft = Left;
                 _startTop = Top;
-                _outerBadge.CaptureMouse();
+                _pillBorder.CaptureMouse();
                 e.Handled = true;
             };
-            _outerBadge.MouseMove += (s, e) =>
+            _pillBorder.MouseMove += (s, e) =>
             {
                 if (!_isMouseDown) return;
                 var cur = PointToScreen(e.GetPosition(this));
@@ -217,15 +286,15 @@ namespace MailPolishDesktop
                     Top = _startTop + dy;
                 }
             };
-            _outerBadge.MouseLeftButtonUp += (s, e) =>
+            _pillBorder.MouseLeftButtonUp += (s, e) =>
             {
                 if (!_isMouseDown) return;
                 _isMouseDown = false;
-                _outerBadge.ReleaseMouseCapture();
+                _pillBorder.ReleaseMouseCapture();
                 if (_isDragging)
                 {
                     _isDragging = false;
-                    if (OrbDragged != null) OrbDragged(Left, Top);
+                    if (OrbDragged != null) OrbDragged(Left + ActualWidth, Top + ActualHeight);
                 }
                 else
                 {
@@ -244,141 +313,97 @@ namespace MailPolishDesktop
                 mi.Click += (s, e) => { if (MenuAction != null) MenuAction(cmd); };
                 cm.Items.Add(mi);
             };
-            addItem("✨ 打开多方向专业改写", "rewrite");
+            addItem("✨ 改写整封邮件（3 专业方向）", "rewrite");
             addItem("🔍 立即全文检查", "fullcheck");
             addItem("💬 中文直写英文邮件", "chinese");
             cm.Items.Add(new Separator());
-            _followCaretMenuItem = new MenuItem { Header = "📍 跟随输入光标末尾", IsCheckable = true, IsChecked = true };
-            _followCaretMenuItem.Click += (s, e) => { if (MenuAction != null) MenuAction("toggle_follow"); };
-            cm.Items.Add(_followCaretMenuItem);
+            _selBarMenuItem = new MenuItem { Header = "⚡ 划词弹出快捷改写条", IsCheckable = true, IsChecked = true };
+            _selBarMenuItem.Click += (s, e) => { if (MenuAction != null) MenuAction("toggle_selbar"); };
+            cm.Items.Add(_selBarMenuItem);
             addItem("⚙ 设置（DeepSeek Flash / API Key）", "settings");
             addItem("🎨 切换浅色 / 深色模式", "theme");
-            addItem("✕ 隐藏悬浮球（托盘可随时找回）", "hide");
-            _outerBadge.ContextMenu = cm;
+            addItem("✕ 隐藏当前会话（托盘或 Ctrl+Shift+M 找回）", "hide");
+            _pillBorder.ContextMenu = cm;
         }
 
-        public void SetFollowCaretChecked(bool follow)
+        public void SetSelectionBarChecked(bool enabled)
         {
-            if (_followCaretMenuItem != null) _followCaretMenuItem.IsChecked = follow;
-        }
-
-        public void ShowFadeIn()
-        {
-            if (!IsVisible)
-            {
-                _outerBadge.BeginAnimation(OpacityProperty, null);
-                _outerBadge.Opacity = 0;
-                Show();
-                var target = (_isHovering || _hasIssues) ? 1.0 : 0.88;
-                _outerBadge.BeginAnimation(OpacityProperty, new DoubleAnimation(0, target, TimeSpan.FromMilliseconds(140)));
-            }
-            else
-            {
-                UpdateCalmOpacity();
-            }
-        }
-
-        public void HideImmediately()
-        {
-            if (IsVisible)
-            {
-                _outerBadge.BeginAnimation(OpacityProperty, null);
-                Hide();
-            }
-        }
-
-        private void UpdateCalmOpacity()
-        {
-            double target = (_isHovering || _hasIssues) ? 1.0 : 0.88;
-            var anim = new DoubleAnimation(target, TimeSpan.FromMilliseconds(120));
-            _outerBadge.BeginAnimation(OpacityProperty, anim);
-        }
-
-        /// <summary>
-        /// 一次性缓动定位（仅在光标停顿稳定后触发一次，避免逐帧抖动与 CPU 消耗）
-        /// </summary>
-        public void MoveToSmooth(double targetLeft, double targetTop, bool immediate)
-        {
-            if (immediate || double.IsNaN(Left) || double.IsNaN(Top))
-            {
-                BeginAnimation(LeftProperty, null);
-                BeginAnimation(TopProperty, null);
-                Left = targetLeft;
-                Top = targetTop;
-                return;
-            }
-            if (Math.Abs(Left - targetLeft) < 2 && Math.Abs(Top - targetTop) < 2) return;
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            var dur = TimeSpan.FromMilliseconds(160);
-            BeginAnimation(LeftProperty, new DoubleAnimation(targetLeft, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
-            BeginAnimation(TopProperty, new DoubleAnimation(targetTop, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
-            Left = targetLeft;
-            Top = targetTop;
-        }
-
-        private void AnimateScale(double to)
-        {
-            var anim = new DoubleAnimation(to, TimeSpan.FromMilliseconds(110));
-            _hoverScale.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
-            _hoverScale.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
+            if (_selBarMenuItem != null) _selBarMenuItem.IsChecked = enabled;
         }
 
         public void ApplyTheme(ThemeColors theme)
         {
             _theme = theme;
-            _outerBadge.Background = theme.OrbOuter;
-            _innerDisk.Fill = theme.OrbInner;
-            foreach (UIElement el in _gripDots.Children)
-            {
-                var ell = el as Ellipse;
-                if (ell != null) ell.Fill = theme.OrbGrip;
-            }
+            _pillBorder.Background = theme.Bg;
+            _pillBorder.BorderBrush = theme.BorderStrong;
+            _innerDisk.Fill = theme.Bg;
+            _issueHintText.Foreground = theme.TextSoft;
+            _divider.Background = theme.Border;
+            _btnQuickRewrite.Background = theme.PrimarySoft;
+            _btnQuickRewrite.Foreground = theme.Primary;
+            _btnQuickChinese.Foreground = theme.TextSoft;
         }
 
         public void SetState(OrbVisualState state, int issueCount, string primaryCategoryType)
         {
             StopSpin();
+            double rightEdge = IsVisible ? (Left + ActualWidth) : -1;
             _hasIssues = (state == OrbVisualState.Issues && issueCount > 0);
+
             if (state == OrbVisualState.Checking)
             {
                 _statusRing.Stroke = ThemeColors.BrushOf("#93B4FF");
                 _spinArc.Visibility = Visibility.Visible;
                 _centerText.Text = "·";
-                _centerText.FontSize = 11;
                 _centerText.Foreground = _theme.Primary;
+                _issueHintText.Text = "检查中";
+                _issueHintText.Visibility = Visibility.Visible;
                 StartSpin();
-                ToolTip = "MailPolish · 正在检查…";
-                UpdateCalmOpacity();
-                return;
-            }
-
-            _spinArc.Visibility = Visibility.Collapsed;
-            if (_hasIssues)
-            {
-                string colorHex = AiClient.IssueCategoryColor(primaryCategoryType);
-                _statusRing.Stroke = ThemeColors.BrushOf(colorHex);
-                _centerText.Text = issueCount > 9 ? "9+" : issueCount.ToString();
-                _centerText.FontSize = issueCount > 9 ? 8.5 : 10;
-                _centerText.Foreground = _theme.Text;
-                ToolTip = "MailPolish · " + issueCount + " 处建议（点击查看或改写）";
-            }
-            else if (state == OrbVisualState.Clean)
-            {
-                _statusRing.Stroke = ThemeColors.BrushOf("#10B981");
-                _centerText.Text = "✓";
-                _centerText.FontSize = 10;
-                _centerText.Foreground = ThemeColors.BrushOf("#10B981");
-                ToolTip = "MailPolish · 表达清晰，点击可进行多方向改写";
+                ToolTip = "MailPolish · DeepSeek Flash 正在静默检查…";
             }
             else
             {
-                _statusRing.Stroke = ThemeColors.BrushOf("#5B82FA");
-                _centerText.Text = "✦";
-                _centerText.FontSize = 9.5;
-                _centerText.Foreground = _theme.Primary;
-                ToolTip = "MailPolish · 点击展开 DeepSeek Flash 改写";
+                _spinArc.Visibility = Visibility.Collapsed;
+                if (_hasIssues)
+                {
+                    string colorHex = AiClient.IssueCategoryColor(primaryCategoryType);
+                    _statusRing.Stroke = ThemeColors.BrushOf(colorHex);
+                    _centerText.Text = issueCount > 9 ? "9+" : issueCount.ToString();
+                    _centerText.FontSize = issueCount > 9 ? 9 : 10.5;
+                    _centerText.Foreground = ThemeColors.BrushOf(colorHex);
+                    _issueHintText.Text = issueCount + " 处建议";
+                    _issueHintText.Foreground = _theme.Text;
+                    _issueHintText.Visibility = Visibility.Visible;
+                    _pillBorder.Opacity = 0.98;
+                    ToolTip = "MailPolish · 发现 " + issueCount + " 处可优化表达（点击查看）";
+                }
+                else if (state == OrbVisualState.Clean)
+                {
+                    _statusRing.Stroke = ThemeColors.BrushOf("#10B981");
+                    _centerText.Text = "✓";
+                    _centerText.FontSize = 11;
+                    _centerText.Foreground = ThemeColors.BrushOf("#10B981");
+                    _issueHintText.Visibility = Visibility.Collapsed;
+                    _pillBorder.Opacity = _isHovering ? 1.0 : 0.88;
+                    ToolTip = "MailPolish · 语法清晰，点击或悬停可进行专业改写";
+                }
+                else
+                {
+                    _statusRing.Stroke = ThemeColors.BrushOf("#3B6CE7");
+                    _centerText.Text = "✦";
+                    _centerText.FontSize = 10.5;
+                    _centerText.Foreground = _theme.Primary;
+                    _issueHintText.Visibility = Visibility.Collapsed;
+                    _pillBorder.Opacity = _isHovering ? 1.0 : 0.88;
+                    ToolTip = "MailPolish · 点击或悬停使用 DeepSeek Flash 改写";
+                }
             }
-            UpdateCalmOpacity();
+
+            if (rightEdge > 0)
+            {
+                UpdateLayout();
+                if (ActualWidth > 0) Left = Math.Max(4, rightEdge - ActualWidth);
+            }
         }
 
         private void StartSpin()

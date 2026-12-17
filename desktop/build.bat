@@ -25,6 +25,7 @@ echo Compiling MailPolishDesktop.exe (.NET 4.8 WPF + Outlook COM)...
   "%~dp0OutlookBridge.cs" ^
   "%~dp0ThemePalette.cs" ^
   "%~dp0FloatingOrbWindow.cs" ^
+  "%~dp0SelectionToolbarWindow.cs" ^
   "%~dp0SettingsWindow.cs" ^
   "%~dp0PopoverWindow.cs" ^
   "%~dp0Program.cs"

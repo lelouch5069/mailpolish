@@ -39,7 +39,9 @@ namespace MailPolishDesktop
         private WrapPanel _dirChipsPanel;
         private TextBlock _dirDescText;
         private ComboBox _scenarioCombo;
-        private Grid _strengthGrid;
+        private ComboBox _strengthCombo;
+        private Border _extraFoldPanel;
+        private Button _btnToggleExtra;
         private TextBox _extraBox;
         private Button _btnGenerate;
         private StackPanel _rwResultsPanel;
@@ -89,6 +91,111 @@ namespace MailPolishDesktop
             BuildLayout();
             RenderCheckView();
             UpdateFooterStatus("");
+
+            // 按 Esc 立即收起浮窗并把焦点交还 Outlook
+            PreviewKeyDown += (s, e) =>
+            {
+                if (e.Key == Key.Escape)
+                {
+                    e.Handled = true;
+                    Hide();
+                    _bridge.RefocusLastOutlook();
+                }
+            };
+            // 点击浮窗外部自动收起（生成中保持可见，方便边看邮件边等结果）
+            Deactivated += (s, e) =>
+            {
+                if (IsVisible && !_rwBusy && !_checkBusy && !_suppressAutoHide)
+                    Hide();
+            };
+        }
+
+        private bool _suppressAutoHide = false;
+
+        /// <summary>
+        /// 由「划词快捷条」一键触发：直接按选定方向对选中文字执行改写或检查，并将结果卡片展示在选区附近
+        /// </summary>
+        public void TriggerSelectionAction(string actionId, string selectedText, Point anchorScreenPx)
+        {
+            if (string.IsNullOrWhiteSpace(selectedText)) return;
+            _rwPreferWhole = false;
+            PositionNearPoint(anchorScreenPx);
+
+            if (actionId == "check")
+            {
+                SwitchTab("check");
+                Show();
+                Activate();
+                RunQuickCheckSelectionAsync(selectedText);
+                return;
+            }
+
+            _settings.LastDirection = actionId;
+            SavePrefs();
+            BuildDirectionChips();
+            UpdateDirDescription();
+            SwitchTab("rewrite");
+            RefreshSourceHint();
+            Show();
+            Activate();
+            RunRewriteWithCustomSource(selectedText, false, false);
+        }
+
+        private async void RunQuickCheckSelectionAsync(string selectedText)
+        {
+            if (_checkBusy) return;
+            if (string.IsNullOrWhiteSpace(_settings.ApiKey))
+            {
+                RenderCheckView();
+                return;
+            }
+            var sents = TextUtil.SegmentSentences(selectedText).Where(s => TextUtil.IsCheckableEnglish(s.Text)).Take(12).ToList();
+            if (sents.Count == 0) sents.Add(new SentenceItem { Text = selectedText.Trim() });
+
+            _checkBusy = true;
+            RenderCheckView();
+            try
+            {
+                var snap = _bridge.LastSnapshot;
+                var outRes = await AiClient.CheckSentencesAsync(
+                    sents, snap != null ? snap.Subject : "", snap != null ? snap.Quoted : "", _settings, false, CancellationToken.None);
+                _checkCards = outRes.Results;
+                _checkIndex = 0;
+                _checkOverall = outRes.Results.Count == 0 ? "这段英文语法和表达很流畅，如需换个风格可点「✨ 专业改写」。" : "";
+            }
+            catch (Exception ex)
+            {
+                UpdateFooterStatus(ex.Message);
+            }
+            finally
+            {
+                _checkBusy = false;
+                RenderCheckView();
+            }
+        }
+
+        public void PositionNearPoint(Point screenPx)
+        {
+            UpdateLayout();
+            double w = ActualWidth > 100 ? ActualWidth : Width;
+            double h = ActualHeight > 80 ? ActualHeight : 380;
+            double scale = ThemeColors.GetDpiScale(this);
+            double mx = screenPx.X / scale;
+            double my = screenPx.Y / scale;
+
+            var screen = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)screenPx.X, (int)screenPx.Y));
+            double waL = screen.WorkingArea.Left / scale;
+            double waT = screen.WorkingArea.Top / scale;
+            double waR = screen.WorkingArea.Right / scale;
+            double waB = screen.WorkingArea.Bottom / scale;
+
+            double left = Math.Max(waL + 10, Math.Min(waR - w - 10, mx - w * 0.45));
+            double top = my + 18;
+            if (top + h > waB - 10) top = Math.Max(waT + 10, my - h - 18);
+
+            Left = left;
+            Top = top;
+            if (_pointerArrow != null) _pointerArrow.Visibility = Visibility.Collapsed;
         }
 
         public void UpdateThemeAndSettings(AppSettings settings, ThemeColors theme)
@@ -296,7 +403,7 @@ namespace MailPolishDesktop
             DockPanel.SetDock(rightIcons, Dock.Right);
 
             var btnSet = MakeIconBtn("⚙", "设置（DeepSeek Flash / API Key）");
-            btnSet.Click += (s, e) => { if (OpenSettingsRequested != null) OpenSettingsRequested(); };
+            btnSet.Click += (s, e) => { _suppressAutoHide = true; if (OpenSettingsRequested != null) OpenSettingsRequested(); _suppressAutoHide = false; };
             var btnClose = MakeIconBtn("✕", "收起浮窗");
             btnClose.Click += (s, e) => Hide();
             rightIcons.Children.Add(btnSet);
@@ -759,30 +866,33 @@ namespace MailPolishDesktop
             srcBar.Children.Add(_rwSourceInfo);
             root.Children.Add(srcBar);
 
-            // 控制卡片
+            // 精简紧凑控制卡片（把 70%+ 空间留给改写结果本身）
             var ctrl = new Border
             {
                 Background = _theme.Surface,
                 BorderBrush = _theme.Border,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(10, 9, 10, 10),
-                Margin = new Thickness(0, 0, 0, 10)
+                Padding = new Thickness(10, 9, 10, 9),
+                Margin = new Thickness(0, 0, 0, 9)
             };
             var csp = new StackPanel();
 
-            // 1. 专业方向
-            csp.Children.Add(MakeSectionLabel("专业方向（推荐一次对比 3 风格）"));
-            _dirChipsPanel = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+            // 1. 专业方向紧凑胶囊
+            _dirChipsPanel = new WrapPanel { Margin = new Thickness(0, 0, 0, 3) };
             BuildDirectionChips();
             csp.Children.Add(_dirChipsPanel);
 
-            _dirDescText = new TextBlock { FontSize = 11.3, Foreground = _theme.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(1, 0, 0, 8) };
+            _dirDescText = new TextBlock { FontSize = 11.2, Foreground = _theme.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 0, 0, 7) };
             csp.Children.Add(_dirDescText);
 
-            // 2. 外贸/供应链场景
-            csp.Children.Add(MakeSectionLabel("外贸 / 供应链场景"));
-            _scenarioCombo = new ComboBox { Margin = new Thickness(0, 0, 0, 8), Padding = new Thickness(8, 4, 8, 4), FontSize = 12.2 };
+            // 2. 单行双列：外贸场景 + 改写力度（大幅减少纵向占用）
+            var row2 = new Grid { Margin = new Thickness(0, 0, 0, 7) };
+            row2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.45, GridUnitType.Star) });
+            row2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            row2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+
+            _scenarioCombo = new ComboBox { Padding = new Thickness(7, 4, 6, 4), FontSize = 11.8, ToolTip = "外贸 / 供应链业务场景" };
             foreach (var sc in AiClient.Scenarios)
                 _scenarioCombo.Items.Add(new ComboBoxItem { Tag = sc.Id, Content = sc.Label });
             SelectComboTag(_scenarioCombo, _settings.LastScenario);
@@ -796,16 +906,29 @@ namespace MailPolishDesktop
                     UpdateDirDescription();
                 }
             };
-            csp.Children.Add(_scenarioCombo);
+            Grid.SetColumn(_scenarioCombo, 0);
+            row2.Children.Add(_scenarioCombo);
 
-            // 3. 改写力度
-            csp.Children.Add(MakeSectionLabel("改写力度"));
-            _strengthGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
-            BuildStrengthBar();
-            csp.Children.Add(_strengthGrid);
+            _strengthCombo = new ComboBox { Padding = new Thickness(7, 4, 6, 4), FontSize = 11.8, ToolTip = "改写力度" };
+            foreach (var st in AiClient.Strengths)
+                _strengthCombo.Items.Add(new ComboBoxItem { Tag = st.Id, Content = "力度：" + st.Label });
+            SelectComboTag(_strengthCombo, _settings.LastStrength);
+            _strengthCombo.SelectionChanged += (s, e) =>
+            {
+                var item = _strengthCombo.SelectedItem as ComboBoxItem;
+                if (item != null && item.Tag != null)
+                {
+                    _settings.LastStrength = item.Tag.ToString();
+                    SavePrefs();
+                }
+            };
+            Grid.SetColumn(_strengthCombo, 2);
+            row2.Children.Add(_strengthCombo);
+            csp.Children.Add(row2);
 
-            // 4. 补充要求 + 快捷标签
-            csp.Children.Add(MakeSectionLabel("补充要求（可选）"));
+            // 3. 可折叠补充要求（默认收起，界面极度清爽）
+            _extraFoldPanel = new Border { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 7) };
+            var efStack = new StackPanel();
             _extraBox = new TextBox
             {
                 Padding = new Thickness(8, 5, 8, 5),
@@ -815,9 +938,9 @@ namespace MailPolishDesktop
                 BorderBrush = _theme.BorderStrong,
                 Margin = new Thickness(0, 0, 0, 5)
             };
-            csp.Children.Add(_extraBox);
+            efStack.Children.Add(_extraBox);
 
-            var qWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+            var qWrap = new WrapPanel();
             var quickItems = new[]
             {
                 new[] { "+截止时间", "明确请求对方在截止时间前确认回复" },
@@ -829,7 +952,7 @@ namespace MailPolishDesktop
             {
                 var qText = q[1];
                 var qb = MakeMiniBtn(q[0]);
-                qb.Margin = new Thickness(0, 0, 4, 4);
+                qb.Margin = new Thickness(0, 0, 4, 2);
                 qb.Click += (s, e) =>
                 {
                     string cur = _extraBox.Text.Trim();
@@ -837,23 +960,45 @@ namespace MailPolishDesktop
                 };
                 qWrap.Children.Add(qb);
             }
-            csp.Children.Add(qWrap);
+            efStack.Children.Add(qWrap);
+            _extraFoldPanel.Child = efStack;
+            csp.Children.Add(_extraFoldPanel);
 
-            // 生成按钮
+            // 4. 底部行动行：主生成按钮 + 展开补充要求小按钮
+            var ctaRow = new Grid();
+            ctaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            ctaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            ctaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
             _btnGenerate = new Button
             {
                 Content = "✨ 生成 3 个专业方向改写",
-                Padding = new Thickness(12, 9, 12, 9),
+                Padding = new Thickness(12, 8, 12, 8),
                 Background = _theme.PrimaryGrad,
                 Foreground = Brushes.White,
                 BorderThickness = new Thickness(0),
                 FontWeight = FontWeights.SemiBold,
-                FontSize = 13,
+                FontSize = 12.8,
                 Cursor = Cursors.Hand,
                 Template = MakeRoundedTemplate(8)
             };
             _btnGenerate.Click += (s, e) => RunRewriteFromOutlook(false);
-            csp.Children.Add(_btnGenerate);
+            Grid.SetColumn(_btnGenerate, 0);
+            ctaRow.Children.Add(_btnGenerate);
+
+            _btnToggleExtra = MakeActionBtn("+ 要求", false);
+            _btnToggleExtra.Padding = new Thickness(9, 7, 9, 7);
+            _btnToggleExtra.ToolTip = "展开/收起补充要求与快捷提示";
+            _btnToggleExtra.Click += (s, e) =>
+            {
+                bool open = _extraFoldPanel.Visibility != Visibility.Visible;
+                _extraFoldPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+                _btnToggleExtra.Content = open ? "收起" : "+ 要求";
+                if (open && _extraBox != null) _extraBox.Focus();
+            };
+            Grid.SetColumn(_btnToggleExtra, 2);
+            ctaRow.Children.Add(_btnToggleExtra);
+            csp.Children.Add(ctaRow);
 
             ctrl.Child = csp;
             root.Children.Add(ctrl);
@@ -909,42 +1054,6 @@ namespace MailPolishDesktop
                 UpdateDirDescription();
             };
             _dirChipsPanel.Children.Add(b);
-        }
-
-        private void BuildStrengthBar()
-        {
-            _strengthGrid.Children.Clear();
-            _strengthGrid.ColumnDefinitions.Clear();
-            for (int i = 0; i < AiClient.Strengths.Length; i++)
-            {
-                _strengthGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                var st = AiClient.Strengths[i];
-                bool active = _settings.LastStrength == st.Id;
-                var b = new Button
-                {
-                    Content = st.Label,
-                    ToolTip = st.Desc,
-                    Padding = new Thickness(4, 5, 4, 5),
-                    Margin = new Thickness(i == 0 ? 0 : 4, 0, 0, 0),
-                    FontSize = 11.8,
-                    FontWeight = FontWeights.SemiBold,
-                    Background = active ? _theme.Primary : _theme.Bg,
-                    Foreground = active ? Brushes.White : _theme.TextSoft,
-                    BorderBrush = active ? _theme.Primary : _theme.BorderStrong,
-                    BorderThickness = new Thickness(1),
-                    Cursor = Cursors.Hand,
-                    Template = MakeRoundedTemplate(7)
-                };
-                Grid.SetColumn(b, i);
-                var capturedId = st.Id;
-                b.Click += (s, e) =>
-                {
-                    _settings.LastStrength = capturedId;
-                    SavePrefs();
-                    BuildStrengthBar();
-                };
-                _strengthGrid.Children.Add(b);
-            }
         }
 
         private void UpdateDirDescription()

@@ -19,12 +19,12 @@ namespace MailPolishDesktop
         public int DailyCap = 500;
         public string Theme = "light"; // light | dark
         public bool AlwaysShowOrb = false;
-        public bool FollowCaret = true; // 输入时悬浮图标跟随光标末尾
+        public bool SelectionBarEnabled = true; // 划词选中后在上方显示轻量快捷条
         public string LastDirection = "multi";
         public string LastScenario = "auto";
         public string LastStrength = "deep";
-        public double OrbOffsetX = -44;
-        public double OrbOffsetY = -44;
+        public double DockOffsetX = -20;
+        public double DockOffsetY = -18;
     }
 
     public class UsageStats

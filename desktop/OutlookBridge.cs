@@ -69,8 +69,12 @@ namespace MailPolishDesktop
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
         [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
         [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        public const int VK_LBUTTON = 0x01;
 
         public const int GWL_EXSTYLE = -20;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -129,6 +133,62 @@ namespace MailPolishDesktop
             uint pid;
             NativeWin32.GetWindowThreadProcessId(fg, out pid);
             return (int)pid == _ownPid;
+        }
+
+        public bool IsMouseLeftDown()
+        {
+            return (NativeWin32.GetAsyncKeyState(NativeWin32.VK_LBUTTON) & 0x8000) != 0;
+        }
+
+        public Point GetMouseScreenPos()
+        {
+            NativeWin32.POINT pt;
+            if (NativeWin32.GetCursorPos(out pt)) return new Point(pt.X, pt.Y);
+            return new Point(0, 0);
+        }
+
+        /// <summary>
+        /// 仅在用户松开鼠标左键后调用一次：快速读取 Outlook 中是否选中了有效文本（>= 4 字符）
+        /// </summary>
+        public string ReadCurrentSelectionQuick()
+        {
+            try
+            {
+                dynamic doc;
+                string subject, docKey;
+                if (TryGetActiveWordEditor(out doc, out subject, out docKey))
+                {
+                    dynamic sel = doc.Application.Selection;
+                    if (sel != null && (int)sel.End > (int)sel.Start)
+                    {
+                        string t = TextUtil.ToLF((string)(sel.Text ?? "")).Trim();
+                        if (_cached != null) { _cached.SelectedText = t; _cached.Subject = subject ?? _cached.Subject; }
+                        return t;
+                    }
+                    if (_cached != null) _cached.SelectedText = "";
+                    return "";
+                }
+            }
+            catch { }
+
+            // New Outlook 兜底
+            try
+            {
+                var el = AutomationElement.FocusedElement;
+                object tpObj;
+                if (el != null && el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
+                {
+                    var sels = ((TextPattern)tpObj).GetSelection();
+                    if (sels != null && sels.Length > 0)
+                    {
+                        string t = (sels[0].GetText(4000) ?? "").Trim();
+                        if (_cached != null) _cached.SelectedText = t;
+                        return t;
+                    }
+                }
+            }
+            catch { }
+            return "";
         }
 
         public void RefocusLastOutlook()
