@@ -113,6 +113,7 @@ namespace MailPolishDesktop
 
             g1.Children.Add(MakeLabel("模型"));
             _modelCombo = new ComboBox { Margin = new Thickness(0, 0, 0, 8), Padding = new Thickness(8, 5, 8, 5) };
+            ThemeColors.ApplyModernComboStyle(_modelCombo, _theme);
             _modelCombo.Items.Add(new ComboBoxItem { Tag = "deepseek-flash", Content = "deepseek-flash（V4.1 Flash · 推荐）" });
             _modelCombo.Items.Add(new ComboBoxItem { Tag = "deepseek-v4-pro", Content = "deepseek-v4-pro（更重 · 约贵 4 倍）" });
             g1.Children.Add(_modelCombo);
@@ -172,6 +173,7 @@ namespace MailPolishDesktop
             var leftCol = new StackPanel();
             leftCol.Children.Add(MakeLabel("英语习惯"));
             _variantCombo = new ComboBox { Padding = new Thickness(8, 5, 8, 5) };
+            ThemeColors.ApplyModernComboStyle(_variantCombo, _theme);
             _variantCombo.Items.Add(new ComboBoxItem { Tag = "US", Content = "美式英语 (US)" });
             _variantCombo.Items.Add(new ComboBoxItem { Tag = "UK", Content = "英式英语 (UK)" });
             leftCol.Children.Add(_variantCombo);
@@ -180,6 +182,7 @@ namespace MailPolishDesktop
             var rightCol = new StackPanel();
             rightCol.Children.Add(MakeLabel("外观主题"));
             _themeCombo = new ComboBox { Padding = new Thickness(8, 5, 8, 5) };
+            ThemeColors.ApplyModernComboStyle(_themeCombo, _theme);
             _themeCombo.Items.Add(new ComboBoxItem { Tag = "light", Content = "浅色模式（推荐）" });
             _themeCombo.Items.Add(new ComboBoxItem { Tag = "dark", Content = "深色模式" });
             rightCol.Children.Add(_themeCombo);
@@ -197,6 +200,7 @@ namespace MailPolishDesktop
             var l2 = new StackPanel();
             l2.Children.Add(MakeLabel("停顿自动预润色间隔"));
             _pauseCombo = new ComboBox { Padding = new Thickness(8, 5, 8, 5) };
+            ThemeColors.ApplyModernComboStyle(_pauseCombo, _theme);
             _pauseCombo.Items.Add(new ComboBoxItem { Tag = 1500, Content = "1.5 秒" });
             _pauseCombo.Items.Add(new ComboBoxItem { Tag = 1800, Content = "1.8 秒（推荐）" });
             _pauseCombo.Items.Add(new ComboBoxItem { Tag = 2500, Content = "2.5 秒" });

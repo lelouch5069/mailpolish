@@ -17,6 +17,7 @@ namespace MailPolishDesktop
     {
         private ThemeColors _theme;
         private Border _barBorder;
+        private Button _primaryBtn;
         private string _selectedText = "";
         private bool _isHovering = false;
 
@@ -79,7 +80,8 @@ namespace MailPolishDesktop
             };
 
             var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            row.Children.Add(MakePillBtn("✨ 3方向改写", "multi", true));
+            _primaryBtn = MakePillBtn("✨ 3方向改写", "multi", true);
+            row.Children.Add(_primaryBtn);
             row.Children.Add(MakeDivider());
             row.Children.Add(MakePillBtn("商务地道", "executive", false));
             row.Children.Add(MakePillBtn("委婉", "diplomatic", false));
@@ -146,6 +148,12 @@ namespace MailPolishDesktop
             return b;
         }
 
+        public void SetHoverBusy(bool busy)
+        {
+            if (_primaryBtn != null)
+                _primaryBtn.Content = busy ? "⚡ 生成建议中…" : "✨ 3方向改写";
+        }
+
         public bool ContainsScreenPoint(Point screenPx)
         {
             if (!IsVisible) return false;
@@ -163,6 +171,7 @@ namespace MailPolishDesktop
         public void ShowAboveSelection(Rect selBoundsScreenPx, Point fallbackMousePx, string selectedText)
         {
             _selectedText = selectedText ?? "";
+            SetHoverBusy(false);
             double scale = ThemeColors.GetDpiScale(this);
 
             UpdateLayout();

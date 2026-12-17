@@ -947,10 +947,11 @@ namespace MailPolishDesktop
             _prePolishCts = cts;
 
             _checkingLive = true;
+            if (_selBar.IsVisible) _selBar.SetHoverBusy(true);
             UpdateDockBadge();
             try
             {
-                var res = await AiClient.QuickPolishAsync(selText, snap.Subject, snap.Quoted, _settings, cts.Token);
+                var res = await AiClient.QuickPolishAsync(selText, snap.Subject, snap.Quoted, _settings, cts.Token, true);
                 if (cts.IsCancellationRequested || snap.DocKey != _lastDocKey || _popover.IsVisible || _bridge.IsOwnWindowForeground())
                     return;
 
@@ -982,6 +983,7 @@ namespace MailPolishDesktop
             finally
             {
                 if (_prePolishCts == cts) _prePolishCts = null;
+                _selBar.SetHoverBusy(false);
                 _checkingLive = false;
                 UpdateDockBadge();
             }
@@ -1315,6 +1317,24 @@ namespace MailPolishDesktop
                             }, true);
                         _popover.UpdateLayout();
                         SaveVisualPng(_popover, Path.Combine(shotDir, "popover_long.png"));
+
+                        // 再测试深色模式 + 展开态新圆角 ComboBox
+                        var darkSettings = new AppSettings { ApiKey = "sk-demo", Theme = "dark", RewriteThinking = false };
+                        var darkTheme = ThemeColors.Create(true);
+                        _popover.UpdateThemeAndSettings(darkSettings, darkTheme);
+                        _popover.ShowDemoRewrite(
+                            "Once the new SKU is created in NetSuite, please send it to me and I will update the PO accordingly.",
+                            new RewriteResult
+                            {
+                                Versions = new List<RewriteVersion>
+                                {
+                                    new RewriteVersion { Direction = "executive", Label = "商务地道", Text = "Once the new SKU is created in NetSuite, please send it to me and I will update the PO accordingly." },
+                                    new RewriteVersion { Direction = "diplomatic", Label = "高情商委婉", Text = "Thanks for clarifying. Once set up in NetSuite, could you please share the new SKU?" },
+                                    new RewriteVersion { Direction = "concise", Label = "干练高效", Text = "Please share the new NetSuite SKU once created; I will update the PO." }
+                                }
+                            }, false);
+                        _popover.UpdateLayout();
+                        SaveVisualPng(_popover, Path.Combine(shotDir, "popover_dark_expanded.png"));
                     }
                     finally { ExitApp(); }
                 };

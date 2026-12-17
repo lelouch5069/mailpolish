@@ -233,6 +233,8 @@ namespace MailPolishDesktop
         {
             if (dock == null || res == null || !res.Changed) return;
             Populate(res);
+            int len = (res.Polished ?? "").Length;
+            Width = len > 260 ? 452 : (len > 130 ? 404 : 356);
             UpdateLayout();
 
             double scale = ThemeColors.GetDpiScale(dock);

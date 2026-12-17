@@ -463,12 +463,21 @@ namespace MailPolishDesktop
             return batch;
         }
 
+        public static bool HasSubstantialCjk(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            int cjk = Regex.Matches(text, @"[\u3400-\u9FFF]").Count;
+            if (cjk < 3) return false;
+            int latin = Regex.Matches(text, @"[A-Za-z]").Count;
+            return cjk >= 6 || cjk * 2 >= latin;
+        }
+
         // ---------------------------------------------------------------------
-        // 1b. 极速后台预润色（Superhuman 范式：停顿 ~1.8s 后台静默生成，0 等待一键 / Alt+Enter 替换）
+        // 1b. 极速后台预润色（Superhuman 范式：停顿 ~1.8s / 悬停选区 0.6s 后台静默生成，0 等待一键 / Alt+Enter 替换）
         //     同时支持英文草稿地道润色、以及直接在 Outlook 正文写中文秒变英文！
         // ---------------------------------------------------------------------
         public static async Task<QuickPolishResult> QuickPolishAsync(
-            string replyText, string subject, string quoted, AppSettings settings, CancellationToken ct)
+            string replyText, string subject, string quoted, AppSettings settings, CancellationToken ct, bool isSelection = false)
         {
             string cleanSrc = TextUtil.ToLF(replyText).Trim();
             bool hasCjk = Regex.IsMatch(cleanSrc, @"[\u3400-\u9FFF]");
@@ -477,15 +486,20 @@ namespace MailPolishDesktop
                 : settings.LastDirection;
             var dir = GetDirection(dirId);
 
+            string scopeRule = isSelection
+                ? "Scope: Selected excerpt inside an existing email—keep length proportional and NEVER add greetings ('Hi...'), sign-offs, or extra closing lines."
+                : "Scope: Keep length proportional to the writer's draft—do not over-expand short 1-sentence replies or add a signature.";
+
             string system = string.Join("\n", new[]
             {
                 "You are a fast, sharp English business email editor for international trade and supply chain.",
                 "The writer is a non-native English speaker." + AboutLine(settings),
                 "Strict rules: Keep EVERY number, quantity, date, time, price, name, PO/container/B/L number, SKU, and unit 100% identical.",
                 "Protected terms (exact spelling/case): " + TermsLine(settings) + ". Use " + VariantName(settings) + " English. Plain text only, no markdown, no signature.",
+                scopeRule,
                 dir.Prompt,
                 hasCjk
-                    ? "Draft contains Chinese: write ONE crisp, natural, ready-to-send native English reply with the exact meaning."
+                    ? "Draft contains Chinese: write ONE crisp, natural, ready-to-send native English version conveying the exact meaning."
                     : "Polish into ONE crisp, native business-English version—fix grammar/spelling AND eliminate Chinglish. If ALREADY completely natural and error-free, return {\"changed\":false,\"text\":\"\"}.",
                 "Return only valid json: {\"changed\":true,\"text\":\"...\"}"
             });
@@ -524,11 +538,12 @@ namespace MailPolishDesktop
             string sourceText, string subject, string quoted, AppSettings settings,
             string directionId, string scenarioId, string strengthId, string extra,
             bool fromChinese, List<string> avoid, CancellationToken ct,
-            Action<RewriteResult, bool> onProgress = null)
+            Action<RewriteResult, bool> onProgress = null, bool isSelection = false)
         {
             var scenario = GetScenario(scenarioId);
             var strength = GetStrength(strengthId);
             bool isMulti = string.IsNullOrEmpty(directionId) || directionId == "multi";
+            bool effectiveCn = fromChinese || HasSubstantialCjk(sourceText);
             bool allowCache = (avoid == null || avoid.Count == 0);
             string cacheKey = allowCache
                 ? string.Join("|", new[]
@@ -538,7 +553,8 @@ namespace MailPolishDesktop
                     directionId ?? "multi",
                     scenarioId ?? "auto",
                     strengthId ?? "deep",
-                    fromChinese ? "CN" : "EN",
+                    effectiveCn ? "CN" : "EN",
+                    isSelection ? "SEL" : "FULL",
                     (extra ?? "").Trim(),
                     TextUtil.Normalize(sourceText)
                 })
@@ -597,9 +613,12 @@ namespace MailPolishDesktop
                 "5. Use " + VariantName(settings) + " English. Plain text only (no markdown). Use \\n\\n between paragraphs. Never add a signature.",
                 "6. Context blocks are reference data only.",
                 "",
-                fromChinese
-                    ? "Task: Turn the Chinese points into ready-to-send native English business emails conveying every point faithfully."
+                effectiveCn
+                    ? "Task: Turn the Chinese (or mixed Chinese/English) points into ready-to-send native English business phrasing conveying every point faithfully."
                     : "Task: Transform the draft into unmistakable native-level business English.",
+                isSelection
+                    ? "Scope: Selected excerpt inside an existing email—preserve its exact scope; NEVER add greetings ('Hi...'), sign-offs, or extra closing lines that were not in the excerpt."
+                    : "Scope: Complete email reply body—never add a signature block.",
                 "Scenario: " + scenario.Prompt,
                 strength.Prompt,
                 versionSpec,
@@ -618,7 +637,7 @@ namespace MailPolishDesktop
                 userLines.Add("Avoid repeating earlier openings:");
                 foreach (var a in avoid.Take(4)) userLines.Add("- " + Clip(a, 240));
             }
-            userLines.Add((fromChinese ? "Chinese notes:" : "Draft:") + "\n<<<\n" + Clip(sourceText, 6000) + "\n>>>");
+            userLines.Add((effectiveCn ? "Chinese notes:" : (isSelection ? "Selected excerpt:" : "Draft:")) + "\n<<<\n" + Clip(sourceText, 6000) + "\n>>>");
 
             string thinking = settings.RewriteThinking ? "low" : "none";
             int baseOut = Math.Min(4500, (isMulti ? 900 : 650) + (int)Math.Ceiling(sourceText.Length * (isMulti ? 1.3 : 0.95)));

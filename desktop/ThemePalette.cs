@@ -113,6 +113,64 @@ namespace MailPolishDesktop
 
         private static double _cachedSystemDpi = 0;
 
+        /// <summary>
+        /// 为 WPF ComboBox 注入现代圆角扁平样式（完整适配浅色与深色主题，告别默认 Win7 灰渐变）
+        /// </summary>
+        public static void ApplyModernComboStyle(System.Windows.Controls.ComboBox cb, ThemeColors theme)
+        {
+            if (cb == null || theme == null) return;
+            string bg = theme.IsDark ? "#181D27" : "#FFFFFF";
+            string bgHover = theme.IsDark ? "#232B3B" : "#F8FAFF";
+            string fg = theme.IsDark ? "#EEF1F7" : "#161B26";
+            string muted = theme.IsDark ? "#94A0B5" : "#667085";
+            string bd = theme.IsDark ? "#3D4860" : "#CDD5E2";
+            string popBg = theme.IsDark ? "#1D2330" : "#FFFFFF";
+            string itemHover = theme.IsDark ? "#25314B" : "#EEF3FF";
+
+            string tplXaml =
+                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ComboBox'>" +
+                "<Grid>" +
+                "<ToggleButton x:Name='ToggleBtn' Focusable='False' ClickMode='Press' " +
+                "IsChecked='{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}'>" +
+                "<ToggleButton.Template><ControlTemplate TargetType='ToggleButton'>" +
+                "<Border x:Name='Chrome' Background='" + bg + "' BorderBrush='" + bd + "' BorderThickness='1' CornerRadius='7' SnapsToDevicePixels='True'>" +
+                "<Grid><Grid.ColumnDefinitions><ColumnDefinition Width='*'/><ColumnDefinition Width='22'/></Grid.ColumnDefinitions>" +
+                "<Path Grid.Column='1' HorizontalAlignment='Center' VerticalAlignment='Center' Data='M 0 0 L 4 4 L 8 0' Stroke='" + muted + "' StrokeThickness='1.5' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/>" +
+                "</Grid></Border>" +
+                "<ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Chrome' Property='Background' Value='" + bgHover + "'/></Trigger></ControlTemplate.Triggers>" +
+                "</ControlTemplate></ToggleButton.Template></ToggleButton>" +
+                "<ContentPresenter IsHitTestVisible='False' Content='{TemplateBinding SelectionBoxItem}' ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}' " +
+                "Margin='8,4,24,4' VerticalAlignment='Center' HorizontalAlignment='Left'/>" +
+                "<Popup Placement='Bottom' IsOpen='{TemplateBinding IsDropDownOpen}' AllowsTransparency='True' Focusable='False' PopupAnimation='Fade'>" +
+                "<Border MinWidth='{TemplateBinding ActualWidth}' MaxHeight='240' Margin='0,3,0,6' Background='" + popBg + "' BorderBrush='" + bd + "' BorderThickness='1' CornerRadius='8' Padding='3'>" +
+                "<ScrollViewer VerticalScrollBarVisibility='Auto'><ItemsPresenter/></ScrollViewer>" +
+                "</Border></Popup>" +
+                "</Grid></ControlTemplate>";
+
+            string itemStyleXaml =
+                "<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ComboBoxItem'>" +
+                "<Setter Property='Foreground' Value='" + fg + "'/>" +
+                "<Setter Property='Padding' Value='8,5,8,5'/>" +
+                "<Setter Property='Cursor' Value='Hand'/>" +
+                "<Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBoxItem'>" +
+                "<Border x:Name='Bd' Background='Transparent' CornerRadius='5' Padding='{TemplateBinding Padding}'><ContentPresenter/></Border>" +
+                "<ControlTemplate.Triggers>" +
+                "<Trigger Property='IsHighlighted' Value='True'><Setter TargetName='Bd' Property='Background' Value='" + itemHover + "'/></Trigger>" +
+                "<Trigger Property='IsSelected' Value='True'><Setter TargetName='Bd' Property='Background' Value='" + itemHover + "'/><Setter Property='FontWeight' Value='SemiBold'/></Trigger>" +
+                "</ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>";
+
+            try
+            {
+                cb.Foreground = theme.Text;
+                cb.FocusVisualStyle = null;
+                cb.Template = (System.Windows.Controls.ControlTemplate)System.Windows.Markup.XamlReader.Parse(tplXaml);
+                cb.ItemContainerStyle = (Style)System.Windows.Markup.XamlReader.Parse(itemStyleXaml);
+            }
+            catch { }
+        }
+
         public static double GetDpiScale(Visual visual)
         {
             try

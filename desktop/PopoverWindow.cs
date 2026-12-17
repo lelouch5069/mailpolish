@@ -71,6 +71,8 @@ namespace MailPolishDesktop
         private bool _suppressAutoHide = false;
         private TextBox _streamTextBox;
         private int _streamRenderedCount = 0;
+        private string[] _expectedStreamDirs;
+        private string[] _expectedStreamLabels;
 
         public event Action OpenSettingsRequested;
         public event Action RequestFullCheck;
@@ -336,6 +338,7 @@ namespace MailPolishDesktop
         {
             if (string.IsNullOrWhiteSpace(selectedText)) return;
             _rwPreferWhole = false;
+            if (_bridge.LastSnapshot != null) _bridge.LastSnapshot.SelectedText = selectedText.Trim();
             PositionNearPoint(anchorScreenPx);
 
             if (actionId == "check")
@@ -822,6 +825,7 @@ namespace MailPolishDesktop
             row2.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             _scenarioCombo = new ComboBox { Padding = new Thickness(6, 3.5, 5, 3.5), FontSize = 11.5, ToolTip = "外贸/供应链场景" };
+            ThemeColors.ApplyModernComboStyle(_scenarioCombo, _theme);
             foreach (var sc in AiClient.Scenarios)
                 _scenarioCombo.Items.Add(new ComboBoxItem { Tag = sc.Id, Content = sc.Label });
             SelectComboTag(_scenarioCombo, _settings.LastScenario);
@@ -834,6 +838,7 @@ namespace MailPolishDesktop
             row2.Children.Add(_scenarioCombo);
 
             _strengthCombo = new ComboBox { Padding = new Thickness(6, 3.5, 5, 3.5), FontSize = 11.5, ToolTip = "改写力度" };
+            ThemeColors.ApplyModernComboStyle(_strengthCombo, _theme);
             foreach (var st in AiClient.Strengths)
                 _strengthCombo.Items.Add(new ComboBoxItem { Tag = st.Id, Content = st.Label });
             SelectComboTag(_strengthCombo, _settings.LastStrength);
@@ -1254,6 +1259,19 @@ namespace MailPolishDesktop
             _rwBusy = true;
             _streamTextBox = null;
             _streamRenderedCount = 0;
+            bool isMultiReq = string.IsNullOrEmpty(_settings.LastDirection) || _settings.LastDirection == "multi";
+            if (isMultiReq)
+            {
+                var picked = AiClient.GetScenario(_settings.LastScenario).Multi.Select(AiClient.GetDirection).ToArray();
+                _expectedStreamDirs = picked.Select(d => d.Id).ToArray();
+                _expectedStreamLabels = picked.Select(d => d.Label).ToArray();
+            }
+            else
+            {
+                var d = AiClient.GetDirection(_settings.LastDirection);
+                _expectedStreamDirs = new[] { d.Id, d.Id };
+                _expectedStreamLabels = new[] { d.Label + " · 标准", d.Label + " · 精炼" };
+            }
             if (!regenerate) _avoidHistory.Clear();
             else if (_lastRewrite != null) _avoidHistory.AddRange(_lastRewrite.Versions.Select(v => v.Text));
 
@@ -1286,6 +1304,7 @@ namespace MailPolishDesktop
             try
             {
                 var snap = _bridge.LastSnapshot;
+                bool isSelScope = !fromChinese && !_rwPreferWhole;
                 var res = await AiClient.RewriteAsync(
                     sourceText, snap != null ? snap.Subject : "", snap != null ? snap.Quoted : "", _settings,
                     _settings.LastDirection, _settings.LastScenario, _settings.LastStrength,
@@ -1307,7 +1326,7 @@ namespace MailPolishDesktop
                             _lastRewriteFromChinese = fromChinese;
                             if (_activeVersionIdx >= partial.Versions.Count) _activeVersionIdx = 0;
 
-                            // 同一版本流式追加文字时只原地刷新 TextBox，零闪烁；有新版本到达时刷新顶部标签栏
+                            // 同一版本流式追加文字时只原地刷新 TextBox，零闪烁；有新版本到达时点亮对应标签
                             if (_streamTextBox != null && _streamRenderedCount == partial.Versions.Count && _activeVersionIdx < partial.Versions.Count)
                             {
                                 var curV = partial.Versions[_activeVersionIdx];
@@ -1320,11 +1339,13 @@ namespace MailPolishDesktop
                                 RenderRewriteResults(targetPanel, partial);
                             }
                         }));
-                    });
+                    }, isSelScope);
 
                 sw.Stop();
                 _streamTextBox = null;
                 _streamRenderedCount = 0;
+                _expectedStreamDirs = null;
+                _expectedStreamLabels = null;
                 _lastRewrite = res;
                 if (_activeVersionIdx >= res.Versions.Count) _activeVersionIdx = 0;
                 _lastRewriteSource = sourceText;
@@ -1397,14 +1418,19 @@ namespace MailPolishDesktop
             bool showDiff = !_lastRewriteFromChinese && _diffShownIdx.Contains(idx);
             var accentColor = ThemeColors.BrushOf(dir.ColorHex);
 
-            // 顶部：多版本分段切换栏 + 换一批图标（仅占 1 行，彻底告别 3 张长卡堆叠！）
-            if (res.Versions.Count > 1)
+            // 顶部：多版本分段切换栏（流式阶段预占位全部预期标签，逐个点亮、零垂直跳动！）
+            int totalTabs = res.Versions.Count;
+            if (_rwBusy && _expectedStreamLabels != null && _expectedStreamLabels.Length > totalTabs)
+                totalTabs = _expectedStreamLabels.Length;
+
+            if (totalTabs > 1)
             {
                 var tabRow = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
                 var regenBtn = MakeGhostBtn("↻");
                 regenBtn.Padding = new Thickness(6, 3, 6, 3);
                 regenBtn.FontSize = 13;
                 regenBtn.ToolTip = "换一批写法";
+                regenBtn.IsEnabled = !_rwBusy;
                 regenBtn.Click += (s, e) => RunRewriteFromOutlook(true);
                 DockPanel.SetDock(regenBtn, Dock.Right);
                 tabRow.Children.Add(regenBtn);
@@ -1419,15 +1445,21 @@ namespace MailPolishDesktop
                     Margin = new Thickness(0, 0, 4, 0)
                 };
                 var segGrid = new Grid();
-                for (int i = 0; i < res.Versions.Count; i++)
+                for (int i = 0; i < totalTabs; i++)
                     segGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-                for (int i = 0; i < res.Versions.Count; i++)
+                for (int i = 0; i < totalTabs; i++)
                 {
                     int tabIdx = i;
-                    var tv = res.Versions[i];
-                    var tDir = AiClient.GetDirection(tv.Direction);
-                    bool active = (i == idx);
+                    bool ready = (i < res.Versions.Count);
+                    string dirId = ready
+                        ? res.Versions[i].Direction
+                        : (_expectedStreamDirs != null && i < _expectedStreamDirs.Length ? _expectedStreamDirs[i] : "executive");
+                    string tabLabel = ready
+                        ? res.Versions[i].Label
+                        : (_expectedStreamLabels != null && i < _expectedStreamLabels.Length ? _expectedStreamLabels[i] : "生成中…");
+                    var tDir = AiClient.GetDirection(dirId);
+                    bool active = ready && (i == idx);
                     var tColor = ThemeColors.BrushOf(tDir.ColorHex);
 
                     var sp = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -1435,15 +1467,16 @@ namespace MailPolishDesktop
                     {
                         Width = 6, Height = 6,
                         Fill = tColor,
-                        Opacity = active ? 1.0 : 0.65,
+                        Opacity = active ? 1.0 : (ready ? 0.65 : 0.25),
                         Margin = new Thickness(0, 0, 5, 0)
                     });
                     sp.Children.Add(new TextBlock
                     {
-                        Text = tv.Label,
+                        Text = tabLabel,
                         FontSize = 11.5,
                         FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
                         Foreground = active ? _theme.Text : _theme.Muted,
+                        Opacity = ready ? 1.0 : 0.45,
                         TextTrimming = TextTrimming.CharacterEllipsis
                     });
                     if (i < 3)
@@ -1453,7 +1486,7 @@ namespace MailPolishDesktop
                             Text = " " + (i + 1),
                             FontSize = 10,
                             Foreground = _theme.Muted,
-                            Opacity = active ? 0.85 : 0.55,
+                            Opacity = active ? 0.85 : (ready ? 0.55 : 0.30),
                             VerticalAlignment = VerticalAlignment.Center,
                             Margin = new Thickness(2, 0.5, 0, 0)
                         });
@@ -1462,18 +1495,19 @@ namespace MailPolishDesktop
                     var tb = new Button
                     {
                         Content = sp,
-                        ToolTip = tv.Label + "（快捷键 Alt+" + (i + 1) + " 切换）",
+                        ToolTip = ready ? (tabLabel + "（快捷键 Alt+" + (i + 1) + " 切换）") : "后台生成中…",
                         Padding = new Thickness(6, 4, 6, 4),
                         Background = active ? _theme.Bg : Brushes.Transparent,
                         BorderBrush = active ? _theme.BorderStrong : Brushes.Transparent,
                         BorderThickness = new Thickness(1),
-                        Cursor = Cursors.Hand,
+                        IsEnabled = ready,
+                        Cursor = ready ? Cursors.Hand : Cursors.Arrow,
                         FocusVisualStyle = null,
                         Template = MakeRoundedTemplate(7)
                     };
                     tb.Click += (s, e) =>
                     {
-                        if (_activeVersionIdx != tabIdx)
+                        if (ready && _activeVersionIdx != tabIdx)
                         {
                             _activeVersionIdx = tabIdx;
                             RenderRewriteResults(panel, res);
