@@ -32,7 +32,6 @@ namespace MailPolishDesktop
         private const int HotkeyId = 0x4D50;
         private bool _orbManualPinUntilType = false;
         private Rect _rawCaretRect = Rect.Empty;
-        private Rect _settledCaretRect = Rect.Empty;
         private DateTime _caretLastMovedAt = DateTime.MinValue;
         private bool _caretPendingMove = false;
         private bool _caretMovedSinceComCheck = false;
@@ -84,12 +83,12 @@ namespace MailPolishDesktop
                 }
             }
 
-            // 200ms 轻量轮询（纯 Win32 检测，打字期间零 Outlook COM 调用，极低 CPU）
-            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        // 100ms 纯 Win32 光标静默检测（打字期间零 Outlook COM 调用，隐藏极快且几乎零 CPU）
+            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             _timer.Tick += OnPollTick;
             _timer.Start();
 
-            ShowBalloon("MailPolish 桌面悬浮助手已运行", "在 Outlook 写邮件停顿后迷你圆球会自动轻跟光标末尾，替换后自动收起浮窗。");
+            ShowBalloon("MailPolish 桌面悬浮助手已运行", "打字时图标自动隐藏不打扰，停顿后会在光标末尾右侧自动浮现；替换后自动收起浮窗。");
         }
 
         private void WireEvents()
@@ -155,10 +154,16 @@ namespace MailPolishDesktop
             _popover.PrefsChanged += s => { _settings = s; };
             _popover.ReplaceSucceeded += () =>
             {
-                // 替换完成后重置基准草稿，避免把自己刚替换进去的新英文又送去检查一次
+                // 替换完成后重置基准草稿，并暂时隐藏圆球，待停顿后在新的光标末尾出现
                 var latest = _bridge.Poll(true);
                 if (latest != null) _prevBody = latest.BodyNoSignature ?? "";
                 _caretMovedSinceComCheck = false;
+                if (_settings.FollowCaret)
+                {
+                    _orb.HideImmediately();
+                    _caretLastMovedAt = DateTime.UtcNow;
+                    _caretPendingMove = true;
+                }
             };
         }
 
@@ -289,19 +294,22 @@ namespace MailPolishDesktop
                 if (snap.DocKey != _lastDocKey)
                 {
                     _lastDocKey = snap.DocKey;
-                    _settledCaretRect = Rect.Empty;
-                    _rawCaretRect = Rect.Empty;
-                    _caretPendingMove = false;
+                    _rawCaretRect = snap.HasCaretRect ? snap.CaretScreenRect : Rect.Empty;
+                    _caretLastMovedAt = now;
+                    _caretPendingMove = true;
                     _caretMovedSinceComCheck = false;
                     ResetDraftWatcher(snap.BodyNoSignature);
+                    if (_settings.FollowCaret && !_popover.IsVisible) _orb.HideImmediately();
                 }
 
-                // 仅在真正打字光标移动时记录，完全不跟随鼠标移动乱晃
+                // 跟随光标模式的核心逻辑：
+                // 1) 一旦检测到光标移动（正在输入），立刻隐藏悬浮图标，完全不打扰、不遮挡
+                // 2) 停下输入 750ms 后，才在光标末尾较远处淡入浮现
                 if (!ownFg && snap.HasCaretRect && !snap.CaretScreenRect.IsEmpty)
                 {
                     bool caretMoved = _rawCaretRect.IsEmpty
-                        || Math.Abs(snap.CaretScreenRect.Right - _rawCaretRect.Right) > 2
-                        || Math.Abs(snap.CaretScreenRect.Top - _rawCaretRect.Top) > 2;
+                        || Math.Abs(snap.CaretScreenRect.Right - _rawCaretRect.Right) >= 1
+                        || Math.Abs(snap.CaretScreenRect.Top - _rawCaretRect.Top) >= 1;
                     if (caretMoved)
                     {
                         _rawCaretRect = snap.CaretScreenRect;
@@ -309,51 +317,42 @@ namespace MailPolishDesktop
                         _caretPendingMove = true;
                         _caretMovedSinceComCheck = true;
                         if (_orbManualPinUntilType) _orbManualPinUntilType = false;
-                        // 正在连续打字时微微变淡，绝不打扰视线，且暂不移动图标
-                        if (_settings.FollowCaret) _orb.SetTypingCalm(true);
+                        if (_settings.FollowCaret && !_popover.IsVisible && !_orb.IsPointerHovering && !_orb.IsUserDragging)
+                            _orb.HideImmediately();
                     }
                 }
 
                 if (!_hiddenForSession)
                 {
-                    bool firstShow = !_orb.IsVisible;
-                    if (!ownFg && !_orb.IsPointerHovering && !_orb.IsUserDragging && !_popover.IsVisible && !_orbManualPinUntilType)
+                    if (_settings.FollowCaret)
                     {
-                        if (firstShow)
+                        if (!ownFg && !_popover.IsVisible && !_orb.IsPointerHovering && !_orb.IsUserDragging && !_orbManualPinUntilType)
                         {
-                            PositionOrbForSnapshot(snap, true);
-                            if (snap.HasCaretRect) _settledCaretRect = snap.CaretScreenRect;
-                            _caretPendingMove = false;
-                            _orb.Show();
-                        }
-                        else if (_settings.FollowCaret && _caretPendingMove && snap.HasCaretRect)
-                        {
-                            // 打字停顿 420ms 后才移动一次，彻底告别乱晃；微小移动（同行 36px 内）忽略不抖动
                             double idleCaretMs = (now - _caretLastMovedAt).TotalMilliseconds;
-                            if (idleCaretMs >= 420)
+                            if (idleCaretMs >= 750 && (_caretPendingMove || !_orb.IsVisible))
                             {
                                 _caretPendingMove = false;
-                                _orb.SetTypingCalm(false);
-                                bool needMove = _settledCaretRect.IsEmpty
-                                    || Math.Abs(snap.CaretScreenRect.Top - _settledCaretRect.Top) > 10
-                                    || Math.Abs(snap.CaretScreenRect.Right - _settledCaretRect.Right) > 36;
-                                if (needMove)
+                                if (snap.HasCaretRect && !snap.CaretScreenRect.IsEmpty)
                                 {
-                                    _settledCaretRect = snap.CaretScreenRect;
-                                    DockOrbToCaret(snap.CaretScreenRect, snap.EditorScreenRect, false);
+                                    DockOrbToCaret(snap.CaretScreenRect, snap.EditorScreenRect, true);
+                                    _orb.ShowFadeIn();
+                                }
+                                else if (!_orb.IsVisible)
+                                {
+                                    DockOrbToEditor(snap.EditorScreenRect, true);
+                                    _orb.ShowFadeIn();
                                 }
                             }
                         }
-                        else if (!_settings.FollowCaret)
-                        {
-                            _orb.SetTypingCalm(false);
-                            DockOrbToEditor(snap.EditorScreenRect, false);
-                        }
                     }
-                    else if (firstShow)
+                    else
                     {
-                        PositionOrbForSnapshot(snap, true);
-                        _orb.Show();
+                        if (!ownFg && !_orb.IsPointerHovering && !_orb.IsUserDragging && !_popover.IsVisible)
+                        {
+                            bool firstShow = !_orb.IsVisible;
+                            DockOrbToEditor(snap.EditorScreenRect, firstShow);
+                            if (firstShow) _orb.ShowFadeIn();
+                        }
                     }
                 }
 
@@ -543,16 +542,17 @@ namespace MailPolishDesktop
             double edRight = editorScreenRect.Right / scale;
             double edBottom = editorScreenRect.Bottom / scale;
 
-            // 迷你圆球窗口 38px（实体 26px + 6px 阴影留白），放在光标右侧 +12px，完全不遮挡文字
-            double targetLeft = cRight + 12;
+            // 停顿后出现在光标末尾较远处：右侧留出约 42px 宽裕间距（+36px 窗口偏移 + 6px 阴影留白），绝不遮挡文字
+            double targetLeft = cRight + 36;
             double targetTop = cCenterY - (_orb.Height * 0.5);
 
-            if (targetLeft + _orb.Width > edRight - 4)
+            // 若光标靠近编辑区右边缘，直接放到当前行下方留足空隙（cBottom + 14），不碰字母下行部
+            if (targetLeft + _orb.Width > edRight - 6)
             {
-                targetLeft = Math.Max(edLeft + 4, Math.Min(cRight - 6, edRight - _orb.Width - 4));
-                targetTop = cBottom + 4;
-                if (targetTop + _orb.Height > edBottom - 4)
-                    targetTop = Math.Max(edTop + 4, cTop - _orb.Height - 4);
+                targetLeft = Math.Max(edLeft + 8, Math.Min(cRight - 4, edRight - _orb.Width - 8));
+                targetTop = cBottom + 14;
+                if (targetTop + _orb.Height > edBottom - 6)
+                    targetTop = Math.Max(edTop + 6, cTop - _orb.Height - 14);
             }
 
             var scr = Screen.FromPoint(new System.Drawing.Point((int)caretScreenRect.Right, (int)caretScreenRect.Bottom));

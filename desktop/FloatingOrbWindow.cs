@@ -37,7 +37,6 @@ namespace MailPolishDesktop
         private bool _isDragging;
         private bool _isHovering;
         private bool _hasIssues;
-        private bool _typingCalm;
         private MenuItem _followCaretMenuItem;
         private Point _dragStartScreen;
         private double _startLeft;
@@ -263,17 +262,35 @@ namespace MailPolishDesktop
             if (_followCaretMenuItem != null) _followCaretMenuItem.IsChecked = follow;
         }
 
-        public void SetTypingCalm(bool calm)
+        public void ShowFadeIn()
         {
-            if (_typingCalm == calm) return;
-            _typingCalm = calm;
-            UpdateCalmOpacity();
+            if (!IsVisible)
+            {
+                _outerBadge.BeginAnimation(OpacityProperty, null);
+                _outerBadge.Opacity = 0;
+                Show();
+                var target = (_isHovering || _hasIssues) ? 1.0 : 0.88;
+                _outerBadge.BeginAnimation(OpacityProperty, new DoubleAnimation(0, target, TimeSpan.FromMilliseconds(140)));
+            }
+            else
+            {
+                UpdateCalmOpacity();
+            }
+        }
+
+        public void HideImmediately()
+        {
+            if (IsVisible)
+            {
+                _outerBadge.BeginAnimation(OpacityProperty, null);
+                Hide();
+            }
         }
 
         private void UpdateCalmOpacity()
         {
-            double target = (_isHovering || _hasIssues) ? 1.0 : (_typingCalm ? 0.45 : 0.78);
-            var anim = new DoubleAnimation(target, TimeSpan.FromMilliseconds(160));
+            double target = (_isHovering || _hasIssues) ? 1.0 : 0.88;
+            var anim = new DoubleAnimation(target, TimeSpan.FromMilliseconds(120));
             _outerBadge.BeginAnimation(OpacityProperty, anim);
         }
 

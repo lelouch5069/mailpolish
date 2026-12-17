@@ -111,16 +111,33 @@ namespace MailPolishDesktop
             };
         }
 
+        private static double _cachedSystemDpi = 0;
+
         public static double GetDpiScale(Visual visual)
         {
             try
             {
-                var src = PresentationSource.FromVisual(visual);
-                if (src != null && src.CompositionTarget != null)
-                    return src.CompositionTarget.TransformToDevice.M11;
+                if (visual != null)
+                {
+                    var src = PresentationSource.FromVisual(visual);
+                    if (src != null && src.CompositionTarget != null)
+                    {
+                        double s = src.CompositionTarget.TransformToDevice.M11;
+                        if (s > 0.5) { _cachedSystemDpi = s; return s; }
+                    }
+                }
             }
             catch { }
-            return 1.0;
+            if (_cachedSystemDpi > 0.5) return _cachedSystemDpi;
+            try
+            {
+                using (var g = System.Drawing.Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    _cachedSystemDpi = g.DpiX / 96.0;
+                    return _cachedSystemDpi;
+                }
+            }
+            catch { return 1.0; }
         }
     }
 }
