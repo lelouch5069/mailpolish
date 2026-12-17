@@ -8,7 +8,7 @@
   'use strict';
 
   const ADDIN_ID = 'bd607eaa-d9c9-49dd-a555-22d964387962';
-  const VERSION = '1.0.0.0';
+  const VERSION = '2.0.0.0';
 
   function xmlEscape(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -32,7 +32,7 @@
   <ProviderName>MailPolish (personal)</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
   <DisplayName DefaultValue="MailPolish 邮件润色"/>
-  <Description DefaultValue="Checks spelling and grammar as you write and rewrites email text in a professional tone with AI."/>
+  <Description DefaultValue="AI email copilot powered by DeepSeek Flash: multi-direction professional rewriting, live grammar checks, and formatting-safe replacement for trade &amp; supply-chain emails."/>
   <IconUrl DefaultValue="${u('icon-64.png')}"/>
   <HighResolutionIconUrl DefaultValue="${u('icon-128.png')}"/>
   <SupportUrl DefaultValue="${u('index.html')}"/>

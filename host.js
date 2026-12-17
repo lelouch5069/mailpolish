@@ -71,6 +71,16 @@
     /** 撤销某一次替换：把新文字换回原文（不会丢掉你之后写的其它内容） */
     async revertEntry(entry, opts) {
       if (!entry) return { ok: false, reason: 'empty' };
+      if (entry.method === 'whole_html' && typeof this.setBodyHtml === 'function' && entry.beforeHtml != null) {
+        await this.setBodyHtml(entry.beforeHtml);
+        this.removeUndo(entry);
+        return { ok: true, method: 'whole_html', ctx: null };
+      }
+      if (entry.method === 'whole' && typeof this.replaceDraftBody === 'function') {
+        const r = await this.replaceDraftBody(entry.original, Object.assign({}, opts, { record: false }));
+        if (r.ok) this.removeUndo(entry);
+        return r;
+      }
       const r = await this.replaceSentence(entry.replacement, entry.original,
         Object.assign({}, opts, { record: false, ctx: entry.ctx }));
       if (r.ok) this.removeUndo(entry);
@@ -132,6 +142,54 @@
 
     replaceSelection(text) {
       return officeCall(cb => this.item.body.setSelectedDataAsync(text, { coercionType: Office.CoercionType.Text }, cb));
+    }
+
+    /** 在光标处插入文字（或替换当前选区），适合「中文直写」一键插入 */
+    async insertText(text) {
+      let sel = '';
+      try { sel = await this.getSelectedText(); } catch (e) { sel = ''; }
+      await this.replaceSelection(text);
+      const entry = sel ? this.pushUndo({ original: sel, replacement: text, method: 'selection', ctx: null }) : null;
+      return { ok: true, method: 'selection', entry, ctx: null };
+    }
+
+    /**
+     * 整体替换整封草稿（多方向整体改写时使用）：
+     *  - 若用户在邮件里选中了内容，直接替换选区（最安全，保留签名和历史引用）
+     *  - 若未选中且是单段内容，走 replaceSentence 原地替换
+     *  - 若未选中且是全新纯文本草稿（无引用、无签名、无图片），直接生成整洁段落 HTML 写回并支持无损撤销
+     *  - 其余情况返回 holistic_outlook_safe，避免误伤 Outlook 签名、图片或引用链
+     */
+    async replaceDraftBody(newText, opts) {
+      const o = opts || {};
+      const record = o.record !== false;
+      let sel = '';
+      try { sel = await this.getSelectedText(); } catch (e) { sel = ''; }
+      if (sel && sel.trim()) {
+        await this.replaceSelection(newText);
+        return { ok: true, method: 'selection', entry: record ? this.pushUndo({ original: sel, replacement: newText, method: 'selection', ctx: null }) : null, ctx: null };
+      }
+      const item = this.item;
+      const parts = TU.splitEmail((await this.getBodyText(item)) || '');
+      const mine = (parts.mine || '').replace(/\r\n?/g, '\n');
+      const sigAt = TU.findSignatureStart(mine);
+      const bodyOnly = (sigAt >= 0 ? mine.slice(0, sigAt) : mine).trim();
+      if (bodyOnly && !/\n/.test(bodyOnly) && !/\n/.test(String(newText || '').trim())) {
+        return this.replaceSentence(bodyOnly, String(newText || '').trim(), o);
+      }
+      const html = await this.getBodyHtml(item);
+      if ((parts.quoted && parts.quoted.trim()) || sigAt >= 0 || countImages(html) > 0) {
+        return { ok: false, reason: 'holistic_outlook_safe' };
+      }
+      const paras = String(newText || '').replace(/\r\n?/g, '\n').trim().split(/\n{2,}/)
+        .map(p => '<p style="margin:0 0 12px 0;">' + TU.encodeText(p).replace(/\n/g, '<br>') + '</p>').join('');
+      if (this.item !== item) return { ok: false, reason: 'item_changed' };
+      await this.setBodyHtml(paras, item);
+      const delta = TU.normalize(newText).length - TU.normalize(bodyOnly).length;
+      const check = await this.verifyAfterWrite(html, delta, item);
+      if (!check.ok) return { ok: false, reason: check.reason };
+      const entry = record ? this.pushUndo({ original: bodyOnly, replacement: newText, method: 'whole_html', beforeHtml: html, ctx: null }) : null;
+      return { ok: true, method: 'whole_html', entry, ctx: null };
     }
 
     /**
@@ -251,6 +309,38 @@
       const e = this.editor;
       e.setRangeText(text, e.selectionStart, e.selectionEnd, 'end');
       e.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    async insertText(text) {
+      const e = this.editor;
+      const before = e.value;
+      const clean = String(text || '').replace(/\r\n?/g, '\n').trim();
+      if (!before.trim()) {
+        e.value = clean;
+        e.dispatchEvent(new Event('input', { bubbles: true }));
+        return { ok: true, method: 'whole', entry: this.pushUndo({ original: before, replacement: clean, method: 'whole', ctx: null }), ctx: null };
+      }
+      const sel = e.value.slice(e.selectionStart, e.selectionEnd);
+      await this.replaceSelection(clean);
+      const entry = sel
+        ? this.pushUndo({ original: sel, replacement: clean, method: 'selection', ctx: null })
+        : this.pushUndo({ original: before, replacement: e.value, method: 'whole', ctx: null });
+      return { ok: true, method: sel ? 'selection' : 'whole', entry, ctx: null };
+    }
+
+    async replaceDraftBody(newText, opts) {
+      const o = opts || {};
+      const record = o.record !== false;
+      const e = this.editor;
+      const full = String(e.value || '').replace(/\r\n?/g, '\n');
+      const sigAt = TU.findSignatureStart(full);
+      const beforeBody = (sigAt >= 0 ? full.slice(0, sigAt) : full).trimEnd();
+      const tail = sigAt >= 0 ? '\n\n' + full.slice(sigAt).replace(/^\n+/, '') : '';
+      const cleanNew = String(newText || '').replace(/\r\n?/g, '\n').trim();
+      e.value = cleanNew + tail;
+      e.dispatchEvent(new Event('input', { bubbles: true }));
+      const entry = record ? this.pushUndo({ original: beforeBody, replacement: cleanNew, method: 'whole', ctx: null }) : null;
+      return { ok: true, method: 'whole', entry, ctx: null };
     }
 
     async replaceSentence(original, replacement, opts) {

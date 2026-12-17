@@ -4,62 +4,181 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="X-UA-Compatible" content="IE=Edge">
-  <title>MailPolish 邮件润色</title>
+  <title>MailPolish · 外贸与供应链邮件 AI 润色</title>
   <!-- 微软 Office.js（Outlook 插件必须从微软官方地址加载） -->
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-  <link rel="stylesheet" href="app.css?v=1.2.0">
+  <link rel="stylesheet" href="app.css?v=2.0.0">
   <link rel="icon" href="icon-32.png">
 </head>
 <body>
   <div id="app" class="app">
 
-    <!-- 浏览器模式：没有装进 Outlook 时，用这里的文本框模拟邮件 -->
+    <!-- 浏览器试用台：不在 Outlook 里时自动展示 -->
     <section id="standalone" class="standalone" hidden>
       <div class="sa-banner">
-        <div>
-          <div class="sa-title">浏览器模式</div>
-          <div class="muted">在这里试用，效果和装进 Outlook 后一样。确认好用后，点右边按钮下载 Outlook 安装文件。</div>
+        <div class="sa-banner-left">
+          <img src="icon-64.png" alt="" width="34" height="34" class="sa-logo">
+          <div>
+            <div class="sa-title">MailPolish 邮件写作台 <span class="ver-pill">v2.0</span></div>
+            <div class="sa-sub">浏览器直接试用外贸/供应链邮件多方向改写，满意后一键下载 Outlook 插件安装包</div>
+          </div>
         </div>
-        <button id="btnManifest" class="btn">下载 Outlook 安装文件</button>
+        <button id="btnManifest" class="btn ghost-outline" type="button">
+          <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M10 2.5a.75.75 0 0 1 .75.75v7.69l2.47-2.47a.75.75 0 1 1 1.06 1.06l-3.75 3.75a.75.75 0 0 1-1.06 0L5.72 9.53a.75.75 0 0 1 1.06-1.06l2.47 2.47V3.25A.75.75 0 0 1 10 2.5ZM3.75 14a.75.75 0 0 1 .75.75v1c0 .41.34.75.75.75h9.5c.41 0 .75-.34.75-.75v-1a.75.75 0 0 1 1.5 0v1A2.25 2.25 0 0 1 14.75 18h-9.5A2.25 2.25 0 0 1 3 15.75v-1a.75.75 0 0 1 .75-.75Z"/></svg>
+          <span>下载 Outlook 安装文件</span>
+        </button>
       </div>
-      <label class="lbl" for="saSubject">主题</label>
-      <input id="saSubject" class="input" placeholder="例如：Re: PO 4500123 shipment schedule">
-      <label class="lbl" for="saEditor">你的邮件草稿（像在 Outlook 里一样写英文，停顿 2 秒会自动检查）</label>
-      <textarea id="saEditor" class="input editor" rows="14" spellcheck="false" placeholder="Hi John,&#10;&#10;Please confirm teh shipment date for PO 4500123. We need the containers arrive before Oct 20."></textarea>
-      <details class="sa-context">
-        <summary>对方来信（可选：粘贴在这里，AI 会参考上下文）</summary>
-        <textarea id="saContext" class="input" rows="7" spellcheck="false" placeholder="粘贴你要回复的那封邮件"></textarea>
-      </details>
+
+      <div class="sa-samples-bar">
+        <span class="sa-samples-lbl">快速试用示例：</span>
+        <div id="saSamples" class="sa-samples"></div>
+        <span id="saStats" class="sa-stats"></span>
+      </div>
+
+      <div class="compose-card">
+        <div class="compose-row">
+          <label class="compose-lbl" for="saSubject">主题</label>
+          <input id="saSubject" class="compose-subject" placeholder="例如：Re: PO 4500123 – ETD &amp; B/L Confirmation">
+        </div>
+        <div class="compose-body">
+          <textarea id="saEditor" class="editor" rows="15" spellcheck="false" placeholder="在这里写英文草稿或中文要点…&#10;&#10;• 右侧「改写」可一键生成 3 个不同专业方向的母语级版本&#10;• 右侧「边写边查」停顿约 2 秒自动检查刚写完的句子"></textarea>
+        </div>
+        <details class="sa-context">
+          <summary>
+            <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M3.5 5.75A2.25 2.25 0 0 1 5.75 3.5h8.5a2.25 2.25 0 0 1 2.25 2.25v6.5a2.25 2.25 0 0 1-2.25 2.25H8.81l-2.98 2.38A.75.75 0 0 1 4.6 16.3v-1.85a2.25 2.25 0 0 1-1.1-1.95v-6.75Z"/></svg>
+            <span>对方来信上下文（可选：粘贴在这里，AI 会结合往来邮件语气和细节）</span>
+          </summary>
+          <textarea id="saContext" class="input" rows="6" spellcheck="false" placeholder="粘贴需要回复的对方英文邮件"></textarea>
+        </details>
+      </div>
     </section>
 
-    <!-- 侧边栏（在 Outlook 里只显示这一部分） -->
+    <!-- 右侧 Copilot 面板（在 Outlook 中只展示这一部分） -->
     <aside id="panel" class="panel">
       <header class="top">
-        <div class="brand"><img src="icon-32.png" alt="" width="20" height="20"><span>邮件润色</span></div>
-        <button id="btnSettings" class="icon-btn" title="设置" aria-label="设置">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
-        </button>
+        <div class="brand">
+          <img src="icon-32.png" alt="" width="22" height="22" class="brand-logo">
+          <span class="brand-name">MailPolish</span>
+          <button id="modelBadge" class="model-pill" type="button" title="点击切换模型或修改 API 设置">Flash</button>
+        </div>
+        <div class="top-actions">
+          <button id="btnTheme" class="icon-btn" type="button" title="切换外观主题" aria-label="切换外观主题">
+            <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15Zm0 1.5a6 6 0 0 1 0 12V4Z"/></svg>
+          </button>
+          <button id="btnSettings" class="icon-btn" type="button" title="设置" aria-label="设置">
+            <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M16.1 10.78c.03-.25.05-.51.05-.78s-.02-.53-.06-.78l1.69-1.32a.4.4 0 0 0 .1-.51l-1.6-2.77a.4.4 0 0 0-.49-.18l-1.99.8a6.1 6.1 0 0 0-1.35-.78l-.3-2.12a.4.4 0 0 0-.4-.34H8.55a.4.4 0 0 0-.39.34l-.3 2.12a6.1 6.1 0 0 0-1.35.78l-1.99-.8a.4.4 0 0 0-.49.18l-1.6 2.77a.4.4 0 0 0 .1.51l1.69 1.32c-.04.25-.06.51-.06.78s.02.53.06.78L2.53 12.1a.4.4 0 0 0-.1.51l1.6 2.77c.1.18.31.24.49.18l1.99-.8c.42.31.87.58 1.35.78l.3 2.12c.04.2.2.34.39.34h3.2c.2 0 .36-.14.4-.34l.3-2.12c.48-.2.93-.47 1.35-.78l1.99.8c.18.06.39 0 .49-.18l1.6-2.77a.4.4 0 0 0-.1-.51l-1.68-1.32ZM10 13a3 3 0 1 1 0-6 3 3 0 0 1 0 6Z"/></svg>
+          </button>
+        </div>
       </header>
 
       <div id="notice" class="notice" hidden></div>
 
-      <div id="mainView">
+      <div id="mainView" class="main-view">
         <nav class="tabs" role="tablist">
-          <button class="tab active" data-tab="live" role="tab">边写边查</button>
-          <button class="tab" data-tab="full" role="tab">全文检查</button>
-          <button class="tab" data-tab="rewrite" role="tab">改写</button>
+          <button class="tab active" data-tab="rewrite" role="tab" type="button">
+            <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M10.5 2.5c.3 0 .56.18.67.45l1.34 3.25 3.25 1.34a.72.72 0 0 1 0 1.34l-3.25 1.34-1.34 3.25a.72.72 0 0 1-1.34 0L8.49 10.22 5.24 8.88a.72.72 0 0 1 0-1.34L8.49 6.2 9.83 2.95c.11-.27.37-.45.67-.45ZM4.25 12.75c.22 0 .41.13.5.33l.55 1.32 1.32.55a.53.53 0 0 1 0 .98l-1.32.55-.55 1.32a.53.53 0 0 1-.98 0l-.55-1.32-1.32-.55a.53.53 0 0 1 0-.98l1.32-.55.55-1.32c.09-.2.28-.33.5-.33Z"/></svg>
+            <span>专业改写</span>
+          </button>
+          <button class="tab" data-tab="live" role="tab" type="button">
+            <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M13.94 3.19a2.35 2.35 0 0 1 3.32 3.32l-8.2 8.2a2.5 2.5 0 0 1-1.12.64l-3.1.78a.65.65 0 0 1-.79-.79l.78-3.1a2.5 2.5 0 0 1 .64-1.12l8.47-7.93Zm2.26 1.06a.85.85 0 0 0-1.2 0l-1.08 1.08 1.2 1.2 1.08-1.08a.85.85 0 0 0 0-1.2Z"/></svg>
+            <span>边写边查</span>
+          </button>
+          <button class="tab" data-tab="full" role="tab" type="button">
+            <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M5.5 2.5A2 2 0 0 0 3.5 4.5v11a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7.41a2 2 0 0 0-.59-1.41l-2.91-2.91a2 2 0 0 0-1.41-.59H5.5Zm7.53 6.78-3.5 3.5a.75.75 0 0 1-1.06 0l-1.5-1.5a.75.75 0 1 1 1.06-1.06l.97.97 2.97-2.97a.75.75 0 1 1 1.06 1.06Z"/></svg>
+            <span>全文检查</span>
+          </button>
         </nav>
 
+        <!-- 专业改写 -->
+        <section id="tab-rewrite" class="tabpane">
+          <div class="ctrl-card">
+            <!-- 1. 改写对象 -->
+            <div class="ctrl-block">
+              <div class="ctrl-row-head">
+                <span class="lbl">改写内容</span>
+                <span id="rwSelBadge" class="sel-badge" hidden></span>
+              </div>
+              <div class="seg-bar">
+                <label><input type="radio" name="rwSource" value="all" checked><span>整封邮件</span></label>
+                <label><input type="radio" name="rwSource" value="selection"><span>选中文字</span></label>
+                <label><input type="radio" name="rwSource" value="chinese"><span>中文直写</span></label>
+              </div>
+              <!-- 整封邮件模式子开关 -->
+              <div id="rwWholeModeWrap" class="sub-mode">
+                <label><input type="radio" name="rwWholeMode" value="holistic" checked><span>整体多方向改写</span></label>
+                <label><input type="radio" name="rwWholeMode" value="blocks"><span>逐段保格式</span></label>
+              </div>
+              <!-- 中文直写输入框 -->
+              <div id="rwChineseWrap" class="cn-wrap" hidden>
+                <textarea id="rwChineseInput" class="input cn-input" rows="4" placeholder="直接用中文写下你想表达的要点，例如：&#10;催工厂确认 PO 4500123 什么时候装柜，周五前必须发提单草稿，否则赶不上洛杉矶冷库预约"></textarea>
+              </div>
+            </div>
+
+            <!-- 2. 专业方向 -->
+            <div class="ctrl-block">
+              <div class="ctrl-row-head">
+                <span class="lbl">专业方向</span>
+                <span id="dirModeTag" class="mini-tag">默认 3 风格对比</span>
+              </div>
+              <div id="dirChips" class="dir-chips"></div>
+              <div id="dirDesc" class="dir-desc"></div>
+            </div>
+
+            <!-- 3. 业务场景 & 改写力度 -->
+            <div class="ctrl-grid">
+              <div class="ctrl-block">
+                <label class="lbl" for="scenario">外贸 / 供应链场景</label>
+                <select id="scenario" class="input compact"></select>
+              </div>
+              <div class="ctrl-block">
+                <span class="lbl">改写力度</span>
+                <div id="strengthSeg" class="seg-bar compact"></div>
+              </div>
+            </div>
+
+            <!-- 4. 补充要求 + 快捷芯片 -->
+            <div class="ctrl-block last">
+              <label class="lbl" for="rwExtra">补充要求（可选，中英文皆可）</label>
+              <input id="rwExtra" class="input compact" type="text" placeholder="例如：提醒周五 5pm 前确认；保留 FOB 报价立场">
+              <div id="rwQuickExtras" class="quick-chips"></div>
+            </div>
+
+            <button id="btnRewrite" class="btn primary-glow block" type="button">
+              <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M10.5 2.5c.3 0 .56.18.67.45l1.34 3.25 3.25 1.34a.72.72 0 0 1 0 1.34l-3.25 1.34-1.34 3.25a.72.72 0 0 1-1.34 0L8.49 10.22 5.24 8.88a.72.72 0 0 1 0-1.34L8.49 6.2 9.83 2.95c.11-.27.37-.45.67-.45Z"/></svg>
+              <span>生成专业改写</span>
+            </button>
+          </div>
+
+          <div id="rewriteMsg"></div>
+          <div id="rewriteSkeleton" class="skeleton-wrap" hidden>
+            <div class="sk-head"><span class="spinner"></span><span id="rewriteSkText">DeepSeek Flash 正在分析邮件并从专业方向深度改写…</span></div>
+            <div class="sk-card"><div class="sk-line w40"></div><div class="sk-line w100"></div><div class="sk-line w85"></div><div class="sk-line w60"></div></div>
+            <div class="sk-card"><div class="sk-line w35"></div><div class="sk-line w95"></div><div class="sk-line w75"></div></div>
+          </div>
+          <div id="rewriteResults"></div>
+          <div id="rwBlock" hidden>
+            <div id="rwBlockHead"></div>
+            <div id="rwBar" class="groupbar" hidden></div>
+            <div id="rwCards"></div>
+          </div>
+        </section>
+
         <!-- 边写边查 -->
-        <section id="tab-live" class="tabpane">
-          <div class="row between">
+        <section id="tab-live" class="tabpane" hidden>
+          <div class="live-bar">
             <label class="switch"><input type="checkbox" id="liveToggle"><span class="slider"></span><span>自动检查</span></label>
             <div id="liveStatus" class="status"><span class="dot"></span><span class="txt">准备中…</span></div>
           </div>
           <div id="liveBulk" class="notice mt" hidden></div>
           <div id="liveCurrent" class="current" hidden></div>
           <div id="liveCards"></div>
-          <p id="liveHint" class="hint">在邮件正文里写英文，停顿约 2 秒，会自动检查你刚写的那句话。邮件里原本就有的内容，请用「全文检查」。</p>
+          <div id="liveHint" class="empty-card">
+            <div class="empty-ico">
+              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M16.86 3.49a2.75 2.75 0 0 1 3.89 3.89l-9.9 9.9a3 3 0 0 1-1.34.77l-3.72.93a.75.75 0 0 1-.91-.91l.93-3.72a3 3 0 0 1 .77-1.34l10.28-9.52Z"/></svg>
+            </div>
+            <div class="empty-title">边写英文边实时校对</div>
+            <div class="empty-sub">在正文里正常写英文，停顿约 2 秒自动检查刚写的一句（使用 Flash 极速模式，低成本无延迟）。已有大段文字请用「全文检查」或「专业改写」。</div>
+          </div>
           <details id="liveHistoryWrap" class="history" hidden>
             <summary>最近检查过的句子（<span id="histCount">0</span>）</summary>
             <div id="liveHistory"></div>
@@ -68,137 +187,149 @@
 
         <!-- 全文检查 -->
         <section id="tab-full" class="tabpane" hidden>
-          <button id="btnFull" class="btn primary block">检查整封邮件（我写的部分）</button>
-          <p class="hint">只检查你写的部分，不检查下面引用的往来邮件和你的签名。查完可以一键「全部改正」，加粗、项目符号等格式不变。</p>
+          <div class="full-hero">
+            <button id="btnFull" class="btn primary block" type="button">检查整封邮件（仅检查我写的部分）</button>
+            <p class="hero-sub">自动跳过历史引用邮件、SKU 表格行与签名，支持一键「全部改正」或「全部用更专业的写法」，保留加粗与项目符号。</p>
+          </div>
+          <div id="fullSkeleton" class="skeleton-wrap" hidden>
+            <div class="sk-head"><span class="spinner"></span><span>DeepSeek Flash 正在逐句核对语法、用词与商务语气…</span></div>
+            <div class="sk-card"><div class="sk-line w50"></div><div class="sk-line w100"></div><div class="sk-line w80"></div></div>
+          </div>
           <div id="fullOverall"></div>
           <div id="fullBar" class="groupbar" hidden></div>
           <div id="fullCards"></div>
         </section>
-
-        <!-- 改写 -->
-        <section id="tab-rewrite" class="tabpane" hidden>
-          <div class="field">
-            <div class="lbl">改写哪部分</div>
-            <div class="seg">
-              <label><input type="radio" name="rwSource" value="selection" checked><span>选中的文字</span></label>
-              <label><input type="radio" name="rwSource" value="all"><span>整封邮件（逐段改写，保留格式）</span></label>
-            </div>
-          </div>
-          <div class="field">
-            <div class="lbl">语气</div>
-            <div id="toneChips" class="chips"></div>
-          </div>
-          <div class="field">
-            <label class="lbl" for="scenario">场景</label>
-            <select id="scenario" class="input"></select>
-          </div>
-          <div class="field">
-            <label class="lbl" for="rwExtra">补充要求（可选，中英文都行）</label>
-            <textarea id="rwExtra" class="input" rows="2" placeholder="例如：提醒对方本周五前回复；语气别太强硬"></textarea>
-          </div>
-          <button id="btnRewrite" class="btn primary block">生成改写</button>
-          <p class="hint">选中一句或一段：给出 2 个版本，可以直接用中文写意思。选中多段或选「整封邮件」：逐段改写，点「全部替换」直接改在邮件里，加粗、项目符号等格式不变；数据行和签名不会改。</p>
-          <div id="rewriteMsg"></div>
-          <div id="rewriteResults"></div>
-          <div id="rwBlock" hidden>
-            <div id="rwBlockHead"></div>
-            <div id="rwBar" class="groupbar" hidden></div>
-            <div id="rwCards"></div>
-          </div>
-        </section>
       </div>
 
-      <!-- 设置 -->
+      <!-- 设置页 -->
       <section id="settingsView" class="settings" hidden>
-        <h2>设置</h2>
-        <div class="field">
-          <label class="lbl" for="apiKey">DeepSeek API Key</label>
-          <div class="row gap">
-            <input id="apiKey" class="input" type="password" autocomplete="off" spellcheck="false" placeholder="sk-...">
-            <button id="btnShowKey" class="btn small ghost" type="button">显示</button>
-          </div>
-          <div class="row gap mt">
-            <button id="btnTest" class="btn small" type="button">测试连接</button>
-            <span id="testResult" class="muted"></span>
-          </div>
-          <p class="hint">Key 只保存在这台电脑上（这个插件自己的存储里），只会发送给下面的 API 地址。可在 platform.deepseek.com 创建。</p>
+        <div class="set-top">
+          <h2>设置</h2>
+          <button id="btnCloseSettingsTop" class="icon-btn" type="button" title="返回" aria-label="返回">
+            <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L8.94 10l-4.72 4.72a.75.75 0 1 0 1.06 1.06L10 11.06l4.72 4.72a.75.75 0 1 0 1.06-1.06L11.06 10l4.72-4.72a.75.75 0 0 0-1.06-1.06L10 8.94 5.28 4.22Z"/></svg>
+          </button>
         </div>
-        <div class="field">
-          <label class="lbl" for="model">模型</label>
-          <select id="model" class="input"></select>
-        </div>
-        <div class="field two">
-          <div>
-            <label class="lbl" for="variant">英语习惯</label>
-            <select id="variant" class="input">
-              <option value="US">美式英语</option>
-              <option value="UK">英式英语</option>
-            </select>
+
+        <div class="set-group">
+          <div class="set-group-title">DeepSeek Flash 与 API 配置</div>
+          <div class="field">
+            <label class="lbl" for="apiKey">DeepSeek API Key</label>
+            <div class="row gap">
+              <input id="apiKey" class="input flex1" type="password" autocomplete="off" spellcheck="false" placeholder="sk-...">
+              <button id="btnShowKey" class="btn small ghost-outline" type="button">显示</button>
+            </div>
+            <div class="row gap mt">
+              <button id="btnTest" class="btn small" type="button">测试连接</button>
+              <span id="testResult" class="muted small"></span>
+            </div>
+            <p class="hint">仅保存在本机浏览器/插件存储中，只发送至下方 API 地址。可在 platform.deepseek.com 创建。</p>
           </div>
-          <div>
-            <label class="lbl" for="replaceMode">替换方式</label>
-            <select id="replaceMode" class="input">
-              <option value="direct">一键直接替换</option>
-              <option value="confirm">有图片时先确认</option>
-            </select>
+          <div class="field">
+            <div class="ctrl-row-head">
+              <label class="lbl" for="model">模型</label>
+              <button id="btnUseFlash" class="link-btn" type="button" hidden>一键切回 DeepSeek Flash</button>
+            </div>
+            <select id="model" class="input"></select>
+          </div>
+          <div class="field">
+            <label class="switch full-switch">
+              <input type="checkbox" id="rewriteThinking">
+              <span class="slider"></span>
+              <span class="switch-copy">
+                <b>改写开启 Flash 轻量思考（推荐）</b>
+                <small>改写时启用 reasoning_effort: low，显著提升地道度与多方向区分度；边写边查仍保持非思考极速。</small>
+              </span>
+            </label>
+          </div>
+          <details class="adv-fold">
+            <summary>高级：自定义 API 地址或模型名</summary>
+            <label class="lbl mt" for="baseUrl">API 地址</label>
+            <input id="baseUrl" class="input" spellcheck="false">
+            <label class="lbl mt" for="customModel">自定义模型名（留空则使用上方所选模型）</label>
+            <input id="customModel" class="input" spellcheck="false" placeholder="例如 deepseek-flash">
+            <p class="hint">默认 https://api.deepseek.com ，也兼容任意 OpenAI 格式服务。</p>
+          </details>
+        </div>
+
+        <div class="set-group">
+          <div class="set-group-title">外贸 / 供应链人设与术语保护</div>
+          <div class="field">
+            <label class="lbl" for="about">关于你的岗位（让 AI 措辞贴合你的业务角色）</label>
+            <textarea id="about" class="input" rows="3" placeholder="例如：I work in supply chain at a frozen seafood importer. I email overseas factories, freight forwarders, and US retail distribution centers."></textarea>
+          </div>
+          <div class="field last">
+            <label class="lbl" for="terms">专业术语 / 不改动的词（逗号分隔）</label>
+            <textarea id="terms" class="input" rows="3"></textarea>
           </div>
         </div>
-        <p class="hint">一键直接替换：替换后会自动检查，图片变少就恢复原样。有图片时先确认：更稳妥，但要多点一下。</p>
-        <div class="field">
-          <label class="lbl" for="about">关于你（让 AI 的用词更贴合你的工作）</label>
-          <textarea id="about" class="input" rows="3" placeholder="例如：I work in supply chain at a frozen seafood importer. I email overseas suppliers and the distribution centers of US retail customers."></textarea>
-        </div>
-        <div class="field">
-          <label class="lbl" for="terms">专业术语 / 不要改的词（用逗号分隔，如产品名、公司名）</label>
-          <textarea id="terms" class="input" rows="3"></textarea>
-        </div>
-        <div class="field two">
-          <div>
-            <label class="lbl" for="pauseMs">停顿多久后自动检查</label>
-            <select id="pauseMs" class="input">
-              <option value="1500">1.5 秒</option>
-              <option value="2000">2 秒</option>
-              <option value="3000">3 秒</option>
-              <option value="5000">5 秒</option>
-            </select>
+
+        <div class="set-group">
+          <div class="set-group-title">习惯与外观</div>
+          <div class="field two">
+            <div>
+              <label class="lbl" for="variant">英语习惯</label>
+              <select id="variant" class="input">
+                <option value="US">美式英语 (US)</option>
+                <option value="UK">英式英语 (UK)</option>
+              </select>
+            </div>
+            <div>
+              <label class="lbl" for="themeSelect">界面主题</label>
+              <select id="themeSelect" class="input">
+                <option value="auto">跟随系统</option>
+                <option value="light">浅色模式</option>
+                <option value="dark">深色模式</option>
+              </select>
+            </div>
           </div>
-          <div>
+          <div class="field two">
+            <div>
+              <label class="lbl" for="replaceMode">替换保护方式</label>
+              <select id="replaceMode" class="input">
+                <option value="direct">一键直接替换</option>
+                <option value="confirm">有图片时先确认</option>
+              </select>
+            </div>
+            <div>
+              <label class="lbl" for="pauseMs">边写边查停顿</label>
+              <select id="pauseMs" class="input">
+                <option value="1500">1.5 秒</option>
+                <option value="2000">2 秒</option>
+                <option value="3000">3 秒</option>
+                <option value="5000">5 秒</option>
+              </select>
+            </div>
+          </div>
+          <div class="field last">
             <label class="lbl" for="dailyCap">每天最多调用次数</label>
             <input id="dailyCap" class="input" type="number" min="10" max="10000" step="10">
           </div>
         </div>
-        <details class="field">
-          <summary class="lbl">高级：API 地址 / 自定义模型名</summary>
-          <label class="lbl mt" for="baseUrl">API 地址</label>
-          <input id="baseUrl" class="input" spellcheck="false">
-          <label class="lbl mt" for="customModel">自定义模型名（留空则使用上面选择的模型）</label>
-          <input id="customModel" class="input" spellcheck="false" placeholder="例如 deepseek-flash">
-          <p class="hint">默认 https://api.deepseek.com 。以后想换成其它兼容 OpenAI 格式的服务，改这里的地址和模型名即可。</p>
-        </details>
+
         <div class="privacy">
-          <b>隐私提示：</b>检查时会把你正在写的句子、邮件主题、以及对方来信的开头部分发送给 AI 服务。DeepSeek 的隐私政策写明数据在中国境内处理和存储，请确认这符合公司规定。
+          <b>隐私说明：</b>检查与改写时会把相关草稿、主题及来信上下文发给所配置的 AI 服务。DeepSeek 隐私政策声明数据在中国境内处理与存储，请确认符合公司合规要求。
         </div>
         <div id="usageDetail" class="muted small mt"></div>
         <div id="versionInfo" class="muted small mt"></div>
         <div class="row gap mt">
-          <button id="btnSave" class="btn primary" type="button">保存</button>
+          <button id="btnSave" class="btn primary" type="button">保存设置</button>
           <button id="btnCloseSettings" class="btn" type="button">返回</button>
-          <button id="btnClearKey" class="btn ghost danger" type="button">清除本机 Key</button>
+          <button id="btnClearKey" class="btn ghost danger" type="button">清除 Key</button>
         </div>
       </section>
 
       <footer class="foot">
         <span id="usage" class="muted small"></span>
-        <button id="btnUndo" class="btn small" hidden>撤销上次替换</button>
+        <button id="btnUndo" class="btn small ghost-outline" type="button" hidden>撤销上次替换</button>
       </footer>
       <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     </aside>
   </div>
 
-  <script src="textutil.js?v=1.2.0"></script>
-  <script src="ai.js?v=1.2.0"></script>
-  <script src="host.js?v=1.2.0"></script>
-  <script src="manifest.js?v=1.2.0"></script>
-  <script src="app.js?v=1.2.0"></script>
+  <script src="textutil.js?v=2.0.0"></script>
+  <script src="ai.js?v=2.0.0"></script>
+  <script src="host.js?v=2.0.0"></script>
+  <script src="manifest.js?v=2.0.0"></script>
+  <script src="app.js?v=2.0.0"></script>
 </body>
 </html>
