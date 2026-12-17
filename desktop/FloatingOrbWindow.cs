@@ -226,6 +226,7 @@ namespace MailPolishDesktop
                 Foreground = accent ? _theme.Primary : _theme.TextSoft,
                 BorderThickness = new Thickness(0),
                 Cursor = Cursors.Hand,
+                FocusVisualStyle = null,
                 Template = tpl
             };
         }

@@ -149,14 +149,14 @@ namespace MailPolishDesktop
 
         public static readonly ScenarioInfo[] Scenarios = new ScenarioInfo[]
         {
-            new ScenarioInfo { Id = "auto", Label = "智能识别外贸/供应链场景", Multi = new[] { "executive", "diplomatic", "concise" }, Prompt = "Infer the exact international trade / supply chain / import-export situation from the draft and email thread." },
-            new ScenarioInfo { Id = "supplier", Label = "催供应商（排产 / 船期 / 单证）", Multi = new[] { "executive", "firm", "diplomatic" }, Prompt = "Following up with an overseas supplier or factory on production, QC inspection, ETD/vessel booking, packing list, commercial invoice, or B/L." },
-            new ScenarioInfo { Id = "customer", Label = "回复海外客户 / 零售采购方", Multi = new[] { "executive", "diplomatic", "concise" }, Prompt = "Communicating with an overseas buyer, importer, or US retail account manager—balancing commercial clarity and account protection." },
-            new ScenarioInfo { Id = "delay", Label = "交期延误 / 甩柜 / 断货通知", Multi = new[] { "apology", "diplomatic", "concise" }, Prompt = "Notifying a customer or DC about shipment delay, vessel rollover, port congestion, customs hold, or inventory shortfall with revised ETA." },
-            new ScenarioInfo { Id = "pricing", Label = "报价 / 调价 / FOB·CIF·DDP 条款", Multi = new[] { "diplomatic", "executive", "firm" }, Prompt = "Negotiating quotes, cost increases, MOQ, Incoterms (FOB/CIF/DDP), freight surcharges, or payment terms." },
-            new ScenarioInfo { Id = "quality", Label = "质量问题 / 温控偏差 / 客诉", Multi = new[] { "apology", "executive", "diplomatic" }, Prompt = "Handling product quality claim, cold-chain temperature excursion, damaged cartons, or short shipment calmly and constructively." },
-            new ScenarioInfo { Id = "logistics", Label = "订舱 / 清关 / 派送 / 仓库预约", Multi = new[] { "concise", "firm", "executive" }, Prompt = "Coordinating with freight forwarders, customs brokers, cold storage, or drayage carriers on bookings, BOL/ASN, reefer settings, DC appointments, and demurrage/detention." },
-            new ScenarioInfo { Id = "internal", Label = "内部跨部门同步 / 汇报", Multi = new[] { "concise", "executive", "warm" }, Prompt = "Internal communication across sales, sourcing, operations, logistics, or management." }
+            new ScenarioInfo { Id = "auto", Label = "智能识别场景", Multi = new[] { "executive", "diplomatic", "concise" }, Prompt = "Infer the exact international trade / supply chain / import-export situation from the draft and email thread." },
+            new ScenarioInfo { Id = "supplier", Label = "催供应商 / 船期单证", Multi = new[] { "executive", "firm", "diplomatic" }, Prompt = "Following up with an overseas supplier or factory on production, QC inspection, ETD/vessel booking, packing list, commercial invoice, or B/L." },
+            new ScenarioInfo { Id = "customer", Label = "回复海外客户 / 采购", Multi = new[] { "executive", "diplomatic", "concise" }, Prompt = "Communicating with an overseas buyer, importer, or US retail account manager—balancing commercial clarity and account protection." },
+            new ScenarioInfo { Id = "delay", Label = "延误 / 甩柜 / 断货", Multi = new[] { "apology", "diplomatic", "concise" }, Prompt = "Notifying a customer or DC about shipment delay, vessel rollover, port congestion, customs hold, or inventory shortfall with revised ETA." },
+            new ScenarioInfo { Id = "pricing", Label = "报价 / 条款谈判", Multi = new[] { "diplomatic", "executive", "firm" }, Prompt = "Negotiating quotes, cost increases, MOQ, Incoterms (FOB/CIF/DDP), freight surcharges, or payment terms." },
+            new ScenarioInfo { Id = "quality", Label = "质量 / 温控 / 客诉", Multi = new[] { "apology", "executive", "diplomatic" }, Prompt = "Handling product quality claim, cold-chain temperature excursion, damaged cartons, or short shipment calmly and constructively." },
+            new ScenarioInfo { Id = "logistics", Label = "订舱 / 清关 / 仓配", Multi = new[] { "concise", "firm", "executive" }, Prompt = "Coordinating with freight forwarders, customs brokers, cold storage, or drayage carriers on bookings, BOL/ASN, reefer settings, DC appointments, and demurrage/detention." },
+            new ScenarioInfo { Id = "internal", Label = "内部同步 / 汇报", Multi = new[] { "concise", "executive", "warm" }, Prompt = "Internal communication across sales, sourcing, operations, logistics, or management." }
         };
 
         public static readonly StrengthInfo[] Strengths = new StrengthInfo[]
@@ -168,10 +168,10 @@ namespace MailPolishDesktop
 
         public static readonly MicroRefineInfo[] MicroRefines = new MicroRefineInfo[]
         {
-            new MicroRefineInfo { Id = "shorter", Label = "更简短", Instruction = "Tighten this version by 25-35%: keep every fact and core ask, cut all fluff, make it effortless to scan." },
-            new MicroRefineInfo { Id = "softer", Label = "更委婉", Instruction = "Soften the tone to be more diplomatic, empathetic, and relationship-friendly while keeping the exact same commercial ask and facts." },
-            new MicroRefineInfo { Id = "firmer", Label = "更坚定", Instruction = "Make this version firmer, more decisive, and clearer on urgency, accountability, and deadline—still executive and courteous." },
-            new MicroRefineInfo { Id = "native", Label = "更地道", Instruction = "Elevate phrasing further so it sounds unmistakably like a seasoned native US/UK supply-chain director." }
+            new MicroRefineInfo { Id = "shorter", Label = "简短", Instruction = "Tighten this version by 25-35%: keep every fact and core ask, cut all fluff, make it effortless to scan." },
+            new MicroRefineInfo { Id = "softer", Label = "委婉", Instruction = "Soften the tone to be more diplomatic, empathetic, and relationship-friendly while keeping the exact same commercial ask and facts." },
+            new MicroRefineInfo { Id = "firmer", Label = "坚定", Instruction = "Make this version firmer, more decisive, and clearer on urgency, accountability, and deadline—still executive and courteous." },
+            new MicroRefineInfo { Id = "native", Label = "地道", Instruction = "Elevate phrasing further so it sounds unmistakably like a seasoned native US/UK supply-chain director." }
         };
 
         public static DirectionInfo GetDirection(string id)
@@ -391,8 +391,7 @@ namespace MailPolishDesktop
                     lines.Add((i + 1) + ". direction=\"" + picked[i].Id + "\", label=\"" + picked[i].Label + "\" — " + picked[i].Prompt);
                 versionSpec = string.Join("\n", lines);
                 schemaExample = "{\"versions\":[" + string.Join(",", picked.Select(d =>
-                    "{\"direction\":\"" + d.Id + "\",\"label\":\"" + d.Label + "\",\"angle\":\"1句中文说明策略与适用时机\",\"highlights\":[\"关键提升点1\",\"关键提升点2\"],\"text\":\"...\"}")) +
-                    "],\"notes\":\"1句中文总结原文问题与改写思路\"}";
+                    "{\"direction\":\"" + d.Id + "\",\"label\":\"" + d.Label + "\",\"text\":\"...\"}")) + "]}";
             }
             else
             {
@@ -401,10 +400,10 @@ namespace MailPolishDesktop
                 {
                     "Target direction: \"" + dir.Label + "\" (" + dir.Badge + ") — " + dir.Prompt,
                     "Produce 2 noticeably distinct, high-craft versions strictly within this target direction:",
-                    "1. direction=\"" + dir.Id + "\", label=\"" + dir.Label + " · 标准版\" — full natural business cadence & smooth transitions.",
-                    "2. direction=\"" + dir.Id + "\", label=\"" + dir.Label + " · 精炼版\" — 20-35% tighter executive phrasing with unmistakable CTA."
+                    "1. direction=\"" + dir.Id + "\", label=\"" + dir.Label + " · 标准\" — full natural business cadence & smooth transitions.",
+                    "2. direction=\"" + dir.Id + "\", label=\"" + dir.Label + " · 精炼\" — 20-35% tighter executive phrasing with unmistakable CTA."
                 });
-                schemaExample = "{\"versions\":[{\"direction\":\"" + dir.Id + "\",\"label\":\"" + dir.Label + " · 标准版\",\"angle\":\"1句中文说明特点\",\"highlights\":[\"提升点1\"],\"text\":\"...\"},{\"direction\":\"" + dir.Id + "\",\"label\":\"" + dir.Label + " · 精炼版\",\"angle\":\"1句中文说明特点\",\"highlights\":[\"提升点1\"],\"text\":\"...\"}],\"notes\":\"1句中文总结优化重点\"}";
+                schemaExample = "{\"versions\":[{\"direction\":\"" + dir.Id + "\",\"label\":\"" + dir.Label + " · 标准\",\"text\":\"...\"},{\"direction\":\"" + dir.Id + "\",\"label\":\"" + dir.Label + " · 精炼\",\"text\":\"...\"}]}";
             }
 
             string system = string.Join("\n", new[]
@@ -478,10 +477,9 @@ namespace MailPolishDesktop
                 "1. Keep EVERY number, quantity, date, price, name, PO/container/B/L number, SKU, and unit intact.",
                 "2. Keep protected terms unchanged: " + TermsLine(settings) + ".",
                 "3. Use " + VariantName(settings) + " English. Plain text only (no markdown). Make the adjustment clearly noticeable.",
-                "4. \"angle\": 1 short Simplified Chinese sentence describing what was adjusted.",
                 "",
                 "Return only valid json in exactly this shape:",
-                "{\"text\":\"...\",\"angle\":\"...\",\"highlights\":[\"调整要点1\"]}"
+                "{\"text\":\"...\"}"
             });
 
             string user = "Email subject: " + (string.IsNullOrWhiteSpace(subject) ? "(none)" : Clip(subject, 200))
@@ -495,14 +493,14 @@ namespace MailPolishDesktop
             string text = GetStr(root, "text").Replace("\r", "").Trim();
             if (string.IsNullOrEmpty(text)) throw new Exception("AI 返回为空，请重试。");
             bool isCn = Regex.IsMatch(originalDraft ?? "", @"[\u3400-\u9FFF]") && !Regex.IsMatch(originalDraft ?? "", @"[A-Za-z]{12,}");
-            string baseLbl = Regex.Replace(current.Label ?? "商务地道", @"\s*·\s*(更简短|更委婉|更坚定|更地道)$", "");
+            string baseLbl = Regex.Replace(current.Label ?? "商务地道", @"\s*·\s*(简短|委婉|坚定|地道|更简短|更委婉|更坚定|更地道)$", "");
             return new RewriteVersion
             {
                 Direction = current.Direction,
                 Label = baseLbl + " · " + action.Label,
-                Angle = GetStr(root, "angle").Trim(),
+                Angle = "",
                 Text = text,
-                Highlights = GetList(root, "highlights").Select(x => (x ?? "").ToString().Trim()).Where(x => x.Length > 0).Take(2).ToList(),
+                Highlights = new List<string>(),
                 Warnings = isCn ? new List<string>() : TextUtil.InvariantWarnings(originalDraft, text, TextUtil.ParseTerms(settings.Terms))
             };
         }

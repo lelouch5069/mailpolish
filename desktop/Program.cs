@@ -620,6 +620,17 @@ namespace MailPolishDesktop
             _selBar.ShowAbovePoint(new System.Windows.Point(420, 260), "Please kindly be noted PO 4500123");
 
             _popover.SetCheckCards(_activeCards, "");
+            _popover.ShowDemoRewrite(
+                "Thanks for the update on DA payments.",
+                new RewriteResult
+                {
+                    Versions = new List<RewriteVersion>
+                    {
+                        new RewriteVersion { Direction = "executive", Label = "商务地道", Text = "Thank you for the update on the DA payments. We have received and noted the details." },
+                        new RewriteVersion { Direction = "diplomatic", Label = "高情商委婉", Text = "Appreciate you keeping us in the loop on the DA payments—everything is noted on our end." },
+                        new RewriteVersion { Direction = "concise", Label = "干练高效", Text = "Thanks for the DA payment update—received and noted." }
+                    }
+                });
             _popover.SwitchTab("rewrite");
             _popover.PositionNearOrb(_dock);
             _popover.Show();

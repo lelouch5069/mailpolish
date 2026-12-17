@@ -129,6 +129,7 @@ namespace MailPolishDesktop
                 Foreground = primary ? Brushes.White : _theme.Text,
                 BorderThickness = new Thickness(0),
                 Cursor = Cursors.Hand,
+                FocusVisualStyle = null,
                 Template = tpl
             };
             b.Click += (s, e) =>
