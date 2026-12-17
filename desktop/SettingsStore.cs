@@ -19,6 +19,7 @@ namespace MailPolishDesktop
         public int DailyCap = 500;
         public string Theme = "light"; // light | dark
         public bool AlwaysShowOrb = false;
+        public bool FollowCaret = true; // 输入时悬浮图标跟随光标末尾
         public string LastDirection = "multi";
         public string LastScenario = "auto";
         public string LastStrength = "deep";

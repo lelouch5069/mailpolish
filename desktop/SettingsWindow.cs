@@ -27,6 +27,7 @@ namespace MailPolishDesktop
         private ComboBox _themeCombo;
         private TextBox _capBox;
         private CheckBox _liveCheck;
+        private CheckBox _followCaretCheck;
         private CheckBox _alwaysOrbCheck;
         private CheckBox _autoStartCheck;
 
@@ -145,9 +146,11 @@ namespace MailPolishDesktop
 
             // 卡片 3：悬浮与习惯
             var g3 = MakeGroup("悬浮助手与使用习惯");
+            _followCaretCheck = new CheckBox { Content = "输入时悬浮图标自动跟随光标末尾（取消则固定在编辑区右下角）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
             _liveCheck = new CheckBox { Content = "在 Outlook 写邮件时停顿自动检查（Flash 极速模式）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
             _alwaysOrbCheck = new CheckBox { Content = "未打开 Outlook 时也保留悬浮球（方便随时唤出改写/中文直写）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
             _autoStartCheck = new CheckBox { Content = "随 Windows 开机自动启动", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 10) };
+            g3.Children.Add(_followCaretCheck);
             g3.Children.Add(_liveCheck);
             g3.Children.Add(_alwaysOrbCheck);
             g3.Children.Add(_autoStartCheck);
@@ -344,6 +347,7 @@ namespace MailPolishDesktop
             SelectByTag(_themeCombo, _settings.Theme == "dark" ? "dark" : "light");
             SelectByTag(_pauseCombo, _settings.PauseMs);
             _capBox.Text = _settings.DailyCap.ToString();
+            _followCaretCheck.IsChecked = _settings.FollowCaret;
             _liveCheck.IsChecked = _settings.LiveEnabled;
             _alwaysOrbCheck.IsChecked = _settings.AlwaysShowOrb;
             _autoStartCheck.IsChecked = SettingsStore.IsAutoStartEnabled();
@@ -377,6 +381,7 @@ namespace MailPolishDesktop
                 Variant = (((ComboBoxItem)_variantCombo.SelectedItem).Tag ?? "US").ToString(),
                 Theme = (((ComboBoxItem)_themeCombo.SelectedItem).Tag ?? "light").ToString(),
                 PauseMs = int.Parse((((ComboBoxItem)_pauseCombo.SelectedItem).Tag ?? 2000).ToString()),
+                FollowCaret = _followCaretCheck.IsChecked == true,
                 LiveEnabled = _liveCheck.IsChecked == true,
                 AlwaysShowOrb = _alwaysOrbCheck.IsChecked == true,
                 LastDirection = _settings.LastDirection,

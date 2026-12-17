@@ -35,10 +35,15 @@ namespace MailPolishDesktop
 
         private bool _isMouseDown;
         private bool _isDragging;
+        private bool _isHovering;
+        private MenuItem _followCaretMenuItem;
         private Point _dragStartScreen;
         private double _startLeft;
         private double _startTop;
         private ThemeColors _theme;
+
+        public bool IsPointerHovering { get { return _isHovering; } }
+        public bool IsUserDragging { get { return _isDragging || _isMouseDown; } }
 
         public event Action OrbClicked;
         public event Action OrbHovered;
@@ -177,10 +182,15 @@ namespace MailPolishDesktop
         {
             _outerBadge.MouseEnter += (s, e) =>
             {
+                _isHovering = true;
                 AnimateScale(1.07);
                 if (OrbHovered != null) OrbHovered();
             };
-            _outerBadge.MouseLeave += (s, e) => AnimateScale(1.0);
+            _outerBadge.MouseLeave += (s, e) =>
+            {
+                _isHovering = false;
+                AnimateScale(1.0);
+            };
 
             _outerBadge.MouseLeftButtonDown += (s, e) =>
             {
@@ -237,10 +247,18 @@ namespace MailPolishDesktop
             addItem("🔍 立即全文检查", "fullcheck");
             addItem("💬 中文直写英文邮件", "chinese");
             cm.Items.Add(new Separator());
+            _followCaretMenuItem = new MenuItem { Header = "📍 跟随输入光标末尾", IsCheckable = true, IsChecked = true };
+            _followCaretMenuItem.Click += (s, e) => { if (MenuAction != null) MenuAction("toggle_follow"); };
+            cm.Items.Add(_followCaretMenuItem);
             addItem("⚙ 设置（DeepSeek Flash / API Key）", "settings");
             addItem("🎨 切换浅色 / 深色模式", "theme");
             addItem("✕ 隐藏悬浮球（托盘可随时找回）", "hide");
             _outerBadge.ContextMenu = cm;
+        }
+
+        public void SetFollowCaretChecked(bool follow)
+        {
+            if (_followCaretMenuItem != null) _followCaretMenuItem.IsChecked = follow;
         }
 
         private void AnimateScale(double to)

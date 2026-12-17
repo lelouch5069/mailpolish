@@ -186,20 +186,36 @@ namespace MailPolishDesktop
             double waRight = screen.WorkingArea.Right / scale;
             double waBottom = screen.WorkingArea.Bottom / scale;
 
-            // 默认放在悬浮球左侧（气泡尖角指向右侧悬浮球）
+            // 默认放在悬浮球左侧（气泡尖角指向右侧悬浮球）；若光标偏左（如行首），自动放到圆球右侧或下方，避免遮挡刚写的内容
             double left = orb.Left - w + 4;
             bool arrowRight = true;
             if (left < waLeft + 8)
             {
-                left = orb.Left + orb.Width - 4;
+                left = orb.Left + orb.Width - 6;
                 arrowRight = false;
+                if (left + w > waRight - 8)
+                {
+                    left = Math.Max(waLeft + 8, Math.Min(orb.Left - 24, waRight - w - 8));
+                }
             }
             if (left + w > waRight - 8) left = Math.Max(waLeft + 8, waRight - w - 8);
 
-            // 垂直对齐：让气泡底部靠近悬浮球，与 Grammarly 截图视觉一致
-            double top = orb.Top + orb.Height - h + 12;
-            if (top < waTop + 10) top = waTop + 10;
-            if (top + h > waBottom - 10) top = Math.Max(waTop + 10, waBottom - h - 10);
+            // 垂直定位：如果在编辑区上半部（光标在邮件前几行），贴着当前行下方展开（不遮挡上面正在写的文字）；
+            // 如果靠近屏幕底部，则向上展开并让底角指向悬浮球
+            double top;
+            if (orb.Top + orb.Height - 6 + h <= waBottom - 8 && !arrowRight)
+            {
+                top = orb.Top + orb.Height - 6;
+            }
+            else if (orb.Top + orb.Height - h + 12 >= waTop + 10)
+            {
+                top = orb.Top + orb.Height - h + 12;
+            }
+            else
+            {
+                top = Math.Min(waBottom - h - 8, Math.Max(waTop + 10, orb.Top - 8));
+                arrowRight = false;
+            }
 
             Left = left;
             Top = top;

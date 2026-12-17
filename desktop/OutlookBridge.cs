@@ -16,6 +16,8 @@ namespace MailPolishDesktop
         public IntPtr EditorHwnd;
         public IntPtr TopHwnd;
         public Rect EditorScreenRect; // 物理像素屏幕坐标
+        public bool HasCaretRect;
+        public Rect CaretScreenRect;  // 物理像素：当前光标/选区末尾的屏幕坐标
         public string Subject;
         public string FullMine;
         public string BodyNoSignature;
@@ -52,9 +54,13 @@ namespace MailPolishDesktop
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT { public int X, Y; }
+
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+        [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
@@ -174,20 +180,87 @@ namespace MailPolishDesktop
                 return null;
 
             bool needCom = readContent || _cached == null || _cached.EditorHwnd != editorHwnd || (DateTime.UtcNow - _lastComRead).TotalMilliseconds > 550;
+            Rect caretRect;
+            bool hasCaret = TryGetWin32CaretScreenRect(tid, editorHwnd, out caretRect);
+
             if (!needCom && _cached != null && _cached.IsCompose)
             {
                 _cached.EditorScreenRect = NativeWin32.ToRect(edRect);
+                if (hasCaret)
+                {
+                    _cached.HasCaretRect = true;
+                    _cached.CaretScreenRect = caretRect;
+                }
                 return _cached;
             }
 
             _lastComRead = DateTime.UtcNow;
-            var snap = ReadClassicCom(fg, editorHwnd, NativeWin32.ToRect(edRect));
+            var snap = ReadClassicCom(fg, editorHwnd, NativeWin32.ToRect(edRect), hasCaret, caretRect);
             if (snap != null && snap.IsCompose)
             {
                 _cached = snap;
                 return snap;
             }
             return null;
+        }
+
+        /// <summary>
+        /// 第一层极速光标定位（<0.05ms，零 COM 开销）：通过 Win32 GetGUIThreadInfo + ClientToScreen 获取闪烁光标的精确物理屏幕坐标。
+        /// </summary>
+        private static bool TryGetWin32CaretScreenRect(uint tid, IntPtr editorHwnd, out Rect screenRect)
+        {
+            screenRect = Rect.Empty;
+            var gti = new NativeWin32.GUITHREADINFO { cbSize = Marshal.SizeOf(typeof(NativeWin32.GUITHREADINFO)) };
+            if (!NativeWin32.GetGUIThreadInfo(tid, ref gti)) return false;
+            IntPtr caretHwnd = gti.hwndCaret != IntPtr.Zero ? gti.hwndCaret : gti.hwndFocus;
+            if (caretHwnd == IntPtr.Zero) return false;
+            // 必须是在 Outlook Word 编辑区 _WwG 里（避免光标在主题栏/收件人栏时误跟踪）
+            if (caretHwnd != editorHwnd && NativeWin32.GetWindowClass(caretHwnd) != "_WwG") return false;
+
+            int cw = gti.rcCaret.Right - gti.rcCaret.Left;
+            int ch = gti.rcCaret.Bottom - gti.rcCaret.Top;
+            if (ch <= 0 || ch > 200) return false;
+
+            var p1 = new NativeWin32.POINT { X = gti.rcCaret.Left, Y = gti.rcCaret.Top };
+            var p2 = new NativeWin32.POINT { X = gti.rcCaret.Right, Y = gti.rcCaret.Bottom };
+            if (!NativeWin32.ClientToScreen(caretHwnd, ref p1) || !NativeWin32.ClientToScreen(caretHwnd, ref p2)) return false;
+
+            NativeWin32.RECT ed;
+            if (NativeWin32.GetWindowRect(editorHwnd, out ed))
+            {
+                // 校验光标确实在当前编辑区可视区域内（避免滚出屏幕外的无效坐标）
+                if (p1.X < ed.Left - 8 || p2.X > ed.Right + 8 || p2.Y < ed.Top - 8 || p1.Y > ed.Bottom + 8)
+                    return false;
+            }
+
+            screenRect = new Rect(p1.X, p1.Y, Math.Max(2, p2.X - p1.X), Math.Max(14, p2.Y - p1.Y));
+            return true;
+        }
+
+        /// <summary>
+        /// 第二层光标/选区末尾定位：Classic Outlook Word COM GetPoint（选区或 Win32 暂未报告光标时兜底）
+        /// </summary>
+        private static bool TryGetWordSelectionEndScreenRect(dynamic doc, Rect edRect, out Rect screenRect)
+        {
+            screenRect = Rect.Empty;
+            try
+            {
+                dynamic sel = doc.Application.Selection;
+                if (sel == null) return false;
+                int endPos = (int)sel.End;
+                dynamic endRange = doc.Range(endPos, endPos);
+                int left = 0, top = 0, width = 0, height = 0;
+                doc.ActiveWindow.GetPoint(out left, out top, out width, out height, endRange);
+                if (height <= 0 || height > 200) return false;
+                if (left < edRect.Left - 8 || left > edRect.Right + 8 || top < edRect.Top - 8 || top > edRect.Bottom + 8)
+                    return false;
+                screenRect = new Rect(left, top, Math.Max(2, width), Math.Max(14, height));
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private IntPtr FindClassicEditorHwnd(IntPtr fg, uint tid)
@@ -267,7 +340,7 @@ namespace MailPolishDesktop
             }
         }
 
-        private OutlookSnapshot ReadClassicCom(IntPtr fg, IntPtr editorHwnd, Rect edRect)
+        private OutlookSnapshot ReadClassicCom(IntPtr fg, IntPtr editorHwnd, Rect edRect, bool hasCaret, Rect caretRect)
         {
             dynamic doc;
             string subject;
@@ -276,6 +349,15 @@ namespace MailPolishDesktop
 
             try
             {
+                if (!hasCaret)
+                {
+                    Rect comCaret;
+                    if (TryGetWordSelectionEndScreenRect(doc, edRect, out comCaret))
+                    {
+                        hasCaret = true;
+                        caretRect = comCaret;
+                    }
+                }
                 string raw = "";
                 try { raw = (string)(doc.Content.Text ?? ""); } catch { }
                 var parts = TextUtil.SplitEmail(raw);
@@ -321,6 +403,8 @@ namespace MailPolishDesktop
                     EditorHwnd = editorHwnd,
                     TopHwnd = fg,
                     EditorScreenRect = edRect,
+                    HasCaretRect = hasCaret,
+                    CaretScreenRect = hasCaret ? caretRect : Rect.Empty,
                     Subject = subject ?? "",
                     FullMine = parts.Mine ?? "",
                     BodyNoSignature = bodyNoSig ?? "",
@@ -361,6 +445,8 @@ namespace MailPolishDesktop
 
                 string full = "";
                 string sel = "";
+                bool hasCaret = false;
+                Rect caretRect = Rect.Empty;
                 object tpObj;
                 if (el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
                 {
@@ -372,7 +458,20 @@ namespace MailPolishDesktop
                     try
                     {
                         var sels = tp.GetSelection();
-                        if (sels != null && sels.Length > 0) sel = (sels[0].GetText(6000) ?? "").Trim();
+                        if (sels != null && sels.Length > 0)
+                        {
+                            sel = (sels[0].GetText(6000) ?? "").Trim();
+                            var rects = sels[0].GetBoundingRectangles();
+                            if (rects != null && rects.Length > 0)
+                            {
+                                var lastR = rects[rects.Length - 1];
+                                if (!lastR.IsEmpty && lastR.Height > 0 && lastR.Height < 200)
+                                {
+                                    hasCaret = true;
+                                    caretRect = new Rect(lastR.Right, lastR.Top, 2, Math.Max(14, lastR.Height));
+                                }
+                            }
+                        }
                     }
                     catch { }
                 }
@@ -385,6 +484,8 @@ namespace MailPolishDesktop
                     EditorHwnd = fg,
                     TopHwnd = fg,
                     EditorScreenRect = br,
+                    HasCaretRect = hasCaret,
+                    CaretScreenRect = caretRect,
                     Subject = "",
                     FullMine = parts.Mine,
                     BodyNoSignature = TextUtil.StripSignature(parts.Mine),
