@@ -32,6 +32,13 @@ namespace MailPolishDesktop
         public string Message;
     }
 
+    public class SelectionInfo
+    {
+        public string Text = "";
+        public bool HasRect = false;
+        public Rect BoundsScreenRect = Rect.Empty; // 物理像素：整个选区（含多行）的外接矩形
+    }
+
     public static class NativeWin32
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -248,6 +255,16 @@ namespace MailPolishDesktop
             return (NativeWin32.GetAsyncKeyState(NativeWin32.VK_LBUTTON) & 0x8000) != 0;
         }
 
+        /// <summary>
+        /// 同时返回左键当前是否按下（isDown）以及自上次采样以来是否发生过按下（wasPressedSinceLast，避免高速双击漏检）
+        /// </summary>
+        public void SampleMouseLeftState(out bool isDown, out bool wasPressedSinceLast)
+        {
+            short st = NativeWin32.GetAsyncKeyState(NativeWin32.VK_LBUTTON);
+            isDown = (st & 0x8000) != 0;
+            wasPressedSinceLast = (st & 0x0001) != 0;
+        }
+
         public Point GetMouseScreenPos()
         {
             NativeWin32.POINT pt;
@@ -256,47 +273,100 @@ namespace MailPolishDesktop
         }
 
         /// <summary>
-        /// 仅在用户松开鼠标左键后调用一次：快速读取 Outlook 中是否选中了有效文本（>= 4 字符）
+        /// 仅在用户选词松手后调用一次：严格按当前前台 Outlook 类型读取选区文本与精确屏幕外接框
+        /// （修复 Classic/New Outlook 同时运行时误读另一个窗口导致不弹出的问题）
         /// </summary>
-        public string ReadCurrentSelectionQuick()
+        public SelectionInfo ReadCurrentSelectionQuick()
         {
-            try
-            {
-                dynamic doc;
-                string subject, docKey;
-                if (TryGetActiveWordEditor(out doc, out subject, out docKey))
-                {
-                    dynamic sel = doc.Application.Selection;
-                    if (sel != null && (int)sel.End > (int)sel.Start)
-                    {
-                        string t = TextUtil.ToLF((string)(sel.Text ?? "")).Trim();
-                        if (_cached != null) { _cached.SelectedText = t; _cached.Subject = subject ?? _cached.Subject; }
-                        return t;
-                    }
-                    if (_cached != null) _cached.SelectedText = "";
-                    return "";
-                }
-            }
-            catch { }
+            var info = new SelectionInfo();
+            bool preferNew = _cached != null && _cached.HostKind == "new";
 
-            // New Outlook 兜底
+            if (!preferNew)
+            {
+                try
+                {
+                    dynamic doc;
+                    string subject, docKey;
+                    if (TryGetActiveWordEditor(out doc, out subject, out docKey))
+                    {
+                        dynamic sel = doc.Application.Selection;
+                        if (sel != null && (int)sel.End > (int)sel.Start)
+                        {
+                            string t = TextUtil.ToLF((string)(sel.Text ?? "")).Trim();
+                            info.Text = t;
+                            if (_cached != null) { _cached.SelectedText = t; _cached.Subject = subject ?? _cached.Subject; }
+                            try
+                            {
+                                int l1 = 0, t1 = 0, w1 = 0, h1 = 0;
+                                int l2 = 0, t2 = 0, w2 = 0, h2 = 0;
+                                doc.ActiveWindow.GetPoint(out l1, out t1, out w1, out h1, doc.Range((int)sel.Start, (int)sel.Start));
+                                doc.ActiveWindow.GetPoint(out l2, out t2, out w2, out h2, doc.Range((int)sel.End, (int)sel.End));
+                                if (h1 > 0 && h1 < 200)
+                                {
+                                    int minT = (h2 > 0 && h2 < 200) ? Math.Min(t1, t2) : t1;
+                                    int maxB = (h2 > 0 && h2 < 200) ? Math.Max(t1 + h1, t2 + h2) : (t1 + h1);
+                                    int minL = (h2 > 0 && h2 < 200) ? Math.Min(l1, l2) : l1;
+                                    int maxR = (h2 > 0 && h2 < 200) ? Math.Max(l1 + Math.Max(16, w1), l2 + Math.Max(16, w2)) : (l1 + Math.Max(16, w1));
+                                    info.BoundsScreenRect = new Rect(minL, minT, Math.Max(16, maxR - minL), Math.Max(14, maxB - minT));
+                                    info.HasRect = true;
+                                }
+                            }
+                            catch { }
+                            return info;
+                        }
+                        if (_cached != null) _cached.SelectedText = "";
+                        return info;
+                    }
+                }
+                catch { }
+            }
+
+            // New Outlook（olk.exe / WebView2）：优先使用已缓存的编辑区 TextPattern
             try
             {
-                var el = AutomationElement.FocusedElement;
-                object tpObj;
-                if (el != null && el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
+                TextPattern tp = TryGetNewOutlookTextPattern();
+                if (tp != null)
                 {
-                    var sels = ((TextPattern)tpObj).GetSelection();
+                    var sels = tp.GetSelection();
                     if (sels != null && sels.Length > 0)
                     {
-                        string t = (sels[0].GetText(4000) ?? "").Trim();
+                        string t = TextUtil.ToLF(sels[0].GetText(4000) ?? "").Trim();
+                        info.Text = t;
                         if (_cached != null) _cached.SelectedText = t;
-                        return t;
+                        if (t.Length > 0)
+                        {
+                            try
+                            {
+                                var rects = sels[0].GetBoundingRectangles();
+                                if (rects != null && rects.Length > 0)
+                                {
+                                    double minL = double.MaxValue, minT = double.MaxValue;
+                                    double maxR = double.MinValue, maxB = double.MinValue;
+                                    for (int i = 0; i < rects.Length; i++)
+                                    {
+                                        var r = rects[i];
+                                        if (r.IsEmpty || r.Height <= 0 || r.Height > 400) continue;
+                                        if (r.Left < minL) minL = r.Left;
+                                        if (r.Top < minT) minT = r.Top;
+                                        if (r.Right > maxR) maxR = r.Right;
+                                        if (r.Bottom > maxB) maxB = r.Bottom;
+                                    }
+                                    if (minL < double.MaxValue && maxB > minT)
+                                    {
+                                        info.BoundsScreenRect = new Rect(minL, minT, Math.Max(16, maxR - minL), Math.Max(14, maxB - minT));
+                                        info.HasRect = true;
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                        return info;
                     }
                 }
+                if (_cached != null) _cached.SelectedText = "";
             }
             catch { }
-            return "";
+            return info;
         }
 
         public void RefocusLastOutlook()
@@ -605,14 +675,40 @@ namespace MailPolishDesktop
         // ---------------------------------------------------------------------
         // New Outlook（olk.exe）UIAutomation
         // ---------------------------------------------------------------------
+        private static AutomationElement FindNewOutlookBodyElement(AutomationElement start)
+        {
+            var cur = start;
+            for (int depth = 0; cur != null && depth < 5; depth++)
+            {
+                try
+                {
+                    var ct = cur.Current.ControlType;
+                    if (ct == ControlType.Document || ct == ControlType.Edit)
+                    {
+                        var r = cur.Current.BoundingRectangle;
+                        if (!r.IsEmpty && r.Width >= 160 && r.Height >= 60)
+                        {
+                            object tpObj;
+                            if (cur.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
+                                return cur;
+                        }
+                    }
+                    cur = TreeWalker.ControlViewWalker.GetParent(cur);
+                }
+                catch { break; }
+            }
+            return null;
+        }
+
         private OutlookSnapshot PollNewOutlook(IntPtr fg, bool readContent)
         {
             try
             {
-                AutomationElement el = null;
-                try { el = AutomationElement.FocusedElement; } catch { }
-                bool validEl = el != null && (el.Current.ControlType == ControlType.Document || el.Current.ControlType == ControlType.Edit);
-                if (!validEl)
+                AutomationElement fgEl = null;
+                try { fgEl = AutomationElement.FocusedElement; } catch { }
+                AutomationElement el = FindNewOutlookBodyElement(fgEl);
+                bool focusedIsBody = el != null;
+                if (!focusedIsBody)
                 {
                     if (_cachedNewEditorEl != null && _cached != null && _cached.TopHwnd == fg)
                         el = _cachedNewEditorEl;
@@ -643,7 +739,7 @@ namespace MailPolishDesktop
                 if (el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
                 {
                     var tp = (TextPattern)tpObj;
-                    _cachedNewEditorEl = el;
+                    if (focusedIsBody) _cachedNewEditorEl = el;
                     if (readContent || _cached == null)
                     {
                         try { full = tp.DocumentRange.GetText(16000) ?? ""; } catch { }
@@ -1016,20 +1112,22 @@ namespace MailPolishDesktop
         private TextPattern TryGetNewOutlookTextPattern()
         {
             object tpObj;
+            // 优先使用当前真正拥有焦点的正文编辑框，避免切换邮件或点击主题栏后读到旧元素
             try
             {
-                if (_cachedNewEditorEl != null && _cachedNewEditorEl.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
+                var fgEl = AutomationElement.FocusedElement;
+                var bodyEl = FindNewOutlookBodyElement(fgEl);
+                if (bodyEl != null && bodyEl.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
+                {
+                    _cachedNewEditorEl = bodyEl;
                     return (TextPattern)tpObj;
+                }
             }
             catch { }
             try
             {
-                var fgEl = AutomationElement.FocusedElement;
-                if (fgEl != null && fgEl.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
-                {
-                    _cachedNewEditorEl = fgEl;
+                if (_cachedNewEditorEl != null && _cachedNewEditorEl.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
                     return (TextPattern)tpObj;
-                }
             }
             catch { }
             return null;

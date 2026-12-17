@@ -56,11 +56,14 @@ namespace MailPolishDesktop
         private DateTime _lastActivityAt = DateTime.MinValue;
         private bool _dirtyForLiveCheck = false;
 
-        // 划词检测（仅在鼠标左键松开时触发一次，打字期间零开销、零闪烁）
+        // 划词检测（支持拖拽 / 双击 / 三击 + New/Classic Outlook 精确外接框定位，绝不闪退或遮挡首行）
         private bool _wasMouseLeftDown = false;
         private System.Windows.Point _mouseDownPos;
+        private DateTime _lastMouseUpAt = DateTime.MinValue;
         private DateTime _pendingSelCheckAt = DateTime.MinValue;
+        private int _pendingSelRetries = 0;
         private System.Windows.Point _pendingSelMousePos;
+        private DateTime _selBarShownAt = DateTime.MinValue;
 
         public void Start(string[] args)
         {
@@ -100,8 +103,8 @@ namespace MailPolishDesktop
                 }
             }
 
-            // 120ms 轻量轮询（纯 Win32 检测，打字期间零 Outlook COM 调用、零闪烁）
-            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+            // 80ms 轻量轮询（纯 Win32 检测，打字期间零 Outlook COM 调用、零闪烁，且不漏检高速双击/三击选词）
+            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
             _timer.Tick += OnPollTick;
             _timer.Start();
 
@@ -466,13 +469,21 @@ namespace MailPolishDesktop
                     if (!_dock.IsVisible) _dock.Show();
                 }
 
-                // 2) 鼠标检测（划词快捷条 + 点击回编辑器自动收起预润色卡，避开自身悬浮卡坐标）
+                // 2) 鼠标检测（划词快捷条 + 点击回编辑器自动收起浮卡；严格避开 _selBar / _quickPreview / _dock 自身区域！）
                 var curMouse = _bridge.GetMouseScreenPos();
-                bool mouseDown = !ownFg && !_popover.IsVisible && _bridge.IsMouseLeftDown();
-                bool onOwnOverlay = _quickPreview.ContainsScreenPoint(curMouse) || _dock.IsPointerHovering;
+                bool mouseDown = false;
+                bool mouseWasPressed = false;
+                if (!ownFg && !_popover.IsVisible)
+                    _bridge.SampleMouseLeftState(out mouseDown, out mouseWasPressed);
+                bool onOwnOverlay = _selBar.ContainsScreenPoint(curMouse) || _selBar.IsPointerHovering
+                    || _quickPreview.ContainsScreenPoint(curMouse) || _dock.IsPointerHovering;
+                bool mouseJustReleased = false;
 
                 if (!ownFg && !_popover.IsVisible)
                 {
+                    bool fastClickCompleted = !mouseDown && !_wasMouseLeftDown && mouseWasPressed;
+                    mouseJustReleased = (!mouseDown && _wasMouseLeftDown) || fastClickCompleted;
+
                     if (mouseDown && !_wasMouseLeftDown)
                     {
                         _mouseDownPos = curMouse;
@@ -482,49 +493,82 @@ namespace MailPolishDesktop
                             if (_quickPreview.IsVisible) HideQuickPreview(false);
                         }
                         _pendingSelCheckAt = DateTime.MinValue;
+                        _pendingSelRetries = 0;
                     }
-                    else if (!mouseDown && _wasMouseLeftDown && _settings.SelectionBarEnabled)
+                    else if (mouseJustReleased)
                     {
-                        var upPos = curMouse;
-                        if (!onOwnOverlay && snap.EditorScreenRect.Contains(upPos))
+                        if (!onOwnOverlay && _settings.SelectionBarEnabled)
                         {
-                            double dragDist = Math.Abs(upPos.X - _mouseDownPos.X) + Math.Abs(upPos.Y - _mouseDownPos.Y);
-                            if (dragDist >= 6 || (now - _lastActivityAt).TotalMilliseconds < 450)
+                            var ed = snap.EditorScreenRect;
+                            var inflatedEd = new Rect(ed.Left - 48, ed.Top - 24, ed.Width + 96, ed.Height + 48);
+                            bool inEd = inflatedEd.Contains(curMouse) || (!fastClickCompleted && inflatedEd.Contains(_mouseDownPos));
+                            if (inEd)
                             {
-                                _pendingSelCheckAt = now.AddMilliseconds(70);
-                                _pendingSelMousePos = upPos;
+                                double dragDist = fastClickCompleted ? 0 : (Math.Abs(curMouse.X - _mouseDownPos.X) + Math.Abs(curMouse.Y - _mouseDownPos.Y));
+                                bool isMultiClick = (now - _lastMouseUpAt).TotalMilliseconds < 550;
+                                if (dragDist >= 4 || isMultiClick || fastClickCompleted)
+                                {
+                                    _pendingSelCheckAt = now.AddMilliseconds(55);
+                                    _pendingSelRetries = (dragDist >= 6 || isMultiClick) ? 1 : 0;
+                                    _pendingSelMousePos = curMouse;
+                                }
+                                else if (_selBar.IsVisible)
+                                {
+                                    _selBar.Hide();
+                                }
                             }
                             else if (_selBar.IsVisible)
                             {
                                 _selBar.Hide();
                             }
                         }
+                        _lastMouseUpAt = now;
                     }
                     _wasMouseLeftDown = mouseDown;
 
                     if (_settings.SelectionBarEnabled && _pendingSelCheckAt != DateTime.MinValue && now >= _pendingSelCheckAt)
                     {
                         _pendingSelCheckAt = DateTime.MinValue;
-                        string sel = _bridge.ReadCurrentSelectionQuick();
-                        if (!string.IsNullOrWhiteSpace(sel) && sel.Length >= 4)
-                            _selBar.ShowAbovePoint(_pendingSelMousePos, sel);
+                        var selInfo = _bridge.ReadCurrentSelectionQuick();
+                        if (selInfo != null && !string.IsNullOrWhiteSpace(selInfo.Text) && selInfo.Text.Length >= 3)
+                        {
+                            _pendingSelRetries = 0;
+                            if (_quickPreview.IsVisible) HideQuickPreview(false);
+                            var fallbackPt = new System.Windows.Point(
+                                _pendingSelMousePos.X,
+                                (_mouseDownPos.Y > 0 && Math.Abs(_pendingSelMousePos.Y - _mouseDownPos.Y) < 400)
+                                    ? Math.Min(_mouseDownPos.Y, _pendingSelMousePos.Y)
+                                    : _pendingSelMousePos.Y);
+                            _selBar.ShowAboveSelection(selInfo.HasRect ? selInfo.BoundsScreenRect : Rect.Empty, fallbackPt, selInfo.Text);
+                            _selBarShownAt = now;
+                            _lastInputTick = NativeWin32.GetLastInputTick();
+                        }
+                        else if (_pendingSelRetries > 0)
+                        {
+                            _pendingSelRetries--;
+                            _pendingSelCheckAt = now.AddMilliseconds(110);
+                        }
                         else if (_selBar.IsVisible)
+                        {
                             _selBar.Hide();
+                        }
                     }
                 }
                 else
                 {
                     _wasMouseLeftDown = false;
                     _pendingSelCheckAt = DateTime.MinValue;
+                    _pendingSelRetries = 0;
                 }
 
-                // 3) 纯 Win32 键盘与光标活动检测（同时覆盖 Classic + New Outlook；按住 Alt 准备按 Alt+Enter 时不误伤！）
+                // 3) 纯 Win32 键盘与光标活动检测（屏蔽鼠标松手抖动；划词条绝不因光标闪烁而误隐藏！）
                 if (!ownFg && !_popover.IsVisible)
                 {
                     uint inputTick = NativeWin32.GetLastInputTick();
                     bool mouseMoved = Math.Abs(curMouse.X - _lastMouseSample.X) > 2 || Math.Abs(curMouse.Y - _lastMouseSample.Y) > 2;
                     bool altOrCtrl = NativeWin32.IsAltOrCtrlDown();
-                    bool keyboardActive = _lastInputTick != 0 && inputTick != _lastInputTick && !mouseMoved && !mouseDown && !altOrCtrl;
+                    bool recentMouseActivity = mouseDown || mouseJustReleased || mouseMoved || (now - _lastMouseUpAt).TotalMilliseconds < 240;
+                    bool keyboardActive = _lastInputTick != 0 && inputTick != _lastInputTick && !recentMouseActivity && !altOrCtrl;
                     _lastInputTick = inputTick;
                     _lastMouseSample = curMouse;
 
@@ -537,19 +581,27 @@ namespace MailPolishDesktop
                         if (caretMoved) _lastCaretSample = snap.CaretScreenRect;
                     }
 
-                    if (keyboardActive || (caretMoved && !mouseDown && !altOrCtrl))
+                    if (keyboardActive)
                     {
                         _lastActivityAt = now;
                         _dirtyForLiveCheck = true;
                         _prePolishClean = false;
-                        if (_selBar.IsVisible && !_wasMouseLeftDown) _selBar.Hide();
+                        if (_selBar.IsVisible && (now - _selBarShownAt).TotalMilliseconds > 220) _selBar.Hide();
+                        if (_quickPreview.IsVisible) HideQuickPreview(true);
+                        else if (_prePolishCts != null) { try { _prePolishCts.Cancel(); } catch { } _prePolishCts = null; }
+                    }
+                    else if (caretMoved && !recentMouseActivity && !altOrCtrl)
+                    {
+                        _lastActivityAt = now;
+                        _dirtyForLiveCheck = true;
+                        _prePolishClean = false;
                         if (_quickPreview.IsVisible) HideQuickPreview(true);
                         else if (_prePolishCts != null) { try { _prePolishCts.Cancel(); } catch { } _prePolishCts = null; }
                     }
                 }
 
                 // 4) 停顿满 PauseMs 后触发：优先「静默后台预润色 (Alt+Enter 零点击替换)」，关闭时回退「静默语法检查」
-                if (!ownFg && !_popover.IsVisible && !_quickPreview.IsVisible && !string.IsNullOrWhiteSpace(_settings.ApiKey) && !_checkingLive && _dirtyForLiveCheck)
+                if (!ownFg && !_popover.IsVisible && !_quickPreview.IsVisible && !_selBar.IsVisible && !string.IsNullOrWhiteSpace(_settings.ApiKey) && !_checkingLive && _dirtyForLiveCheck)
                 {
                     if ((now - _lastActivityAt).TotalMilliseconds >= _settings.PauseMs)
                     {

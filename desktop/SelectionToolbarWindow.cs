@@ -18,6 +18,9 @@ namespace MailPolishDesktop
         private ThemeColors _theme;
         private Border _barBorder;
         private string _selectedText = "";
+        private bool _isHovering = false;
+
+        public bool IsPointerHovering { get { return _isHovering; } }
 
         public event Action<string, string> ActionSelected; // (actionId, selectedText)
 
@@ -35,6 +38,8 @@ namespace MailPolishDesktop
             ShowActivated = false;
 
             BuildUi();
+            MouseEnter += (s, e) => { _isHovering = true; };
+            MouseLeave += (s, e) => { _isHovering = false; };
             SourceInitialized += OnSourceInitialized;
         }
 
@@ -141,30 +146,65 @@ namespace MailPolishDesktop
             return b;
         }
 
+        public bool ContainsScreenPoint(Point screenPx)
+        {
+            if (!IsVisible) return false;
+            double scale = ThemeColors.GetDpiScale(this);
+            double x = screenPx.X / scale;
+            double y = screenPx.Y / scale;
+            double w = ActualWidth > 10 ? ActualWidth : 315;
+            double h = ActualHeight > 10 ? ActualHeight : Height;
+            return x >= Left - 6 && x <= Left + w + 6 && y >= Top - 6 && y <= Top + h + 6;
+        }
+
         /// <summary>
-        /// 显示在鼠标松开位置的正上方，留足空隙绝不遮挡刚选中的文字
+        /// 显示在选区首行正上方（多行选中时绝不遮挡第一行文字）；如无选区外接框则退回到鼠标起止点上方
         /// </summary>
-        public void ShowAbovePoint(Point mouseScreenPx, string selectedText)
+        public void ShowAboveSelection(Rect selBoundsScreenPx, Point fallbackMousePx, string selectedText)
         {
             _selectedText = selectedText ?? "";
             double scale = ThemeColors.GetDpiScale(this);
-            double mx = mouseScreenPx.X / scale;
-            double my = mouseScreenPx.Y / scale;
 
-            // 先估算宽度再精准居中
             UpdateLayout();
             double w = ActualWidth > 80 ? ActualWidth : 315;
             double h = ActualHeight > 20 ? ActualHeight : Height;
 
-            var scr = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)mouseScreenPx.X, (int)mouseScreenPx.Y));
+            Point refPt = (!selBoundsScreenPx.IsEmpty && selBoundsScreenPx.Height > 0)
+                ? new Point(selBoundsScreenPx.Left + selBoundsScreenPx.Width * 0.5, selBoundsScreenPx.Top)
+                : fallbackMousePx;
+
+            var scr = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)refPt.X, (int)refPt.Y));
             double waL = scr.WorkingArea.Left / scale;
             double waT = scr.WorkingArea.Top / scale;
             double waR = scr.WorkingArea.Right / scale;
             double waB = scr.WorkingArea.Bottom / scale;
 
-            double left = Math.Max(waL + 8, Math.Min(waR - w - 8, mx - w * 0.45));
-            double top = my - h - 14;
-            if (top < waT + 8) top = Math.Min(waB - h - 8, my + 22);
+            double left;
+            double top;
+            if (!selBoundsScreenPx.IsEmpty && selBoundsScreenPx.Height > 0)
+            {
+                double selL = selBoundsScreenPx.Left / scale;
+                double selR = selBoundsScreenPx.Right / scale;
+                double selT = selBoundsScreenPx.Top / scale;
+                double selB = selBoundsScreenPx.Bottom / scale;
+                double mx = fallbackMousePx.X / scale;
+
+                // 水平贴近鼠标松手处但不偏离选区范围；垂直严格浮在选区首行之上，留 10px 干净留白
+                double desiredLeft = (selR - selL) > w
+                    ? Math.Max(selL, Math.Min(selR - w, mx - w * 0.45))
+                    : ((selL + selR) * 0.5 - w * 0.5);
+                left = Math.Max(waL + 8, Math.Min(waR - w - 8, desiredLeft));
+                top = selT - h - 8;
+                if (top < waT + 8) top = Math.Min(waB - h - 8, selB + 8);
+            }
+            else
+            {
+                double mx = fallbackMousePx.X / scale;
+                double my = fallbackMousePx.Y / scale;
+                left = Math.Max(waL + 8, Math.Min(waR - w - 8, mx - w * 0.45));
+                top = my - h - 14;
+                if (top < waT + 8) top = Math.Min(waB - h - 8, my + 22);
+            }
 
             Left = left;
             Top = top;
@@ -172,6 +212,11 @@ namespace MailPolishDesktop
             _barBorder.Opacity = 0;
             if (!IsVisible) Show();
             _barBorder.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(110)));
+        }
+
+        public void ShowAbovePoint(Point mouseScreenPx, string selectedText)
+        {
+            ShowAboveSelection(Rect.Empty, mouseScreenPx, selectedText);
         }
     }
 }
