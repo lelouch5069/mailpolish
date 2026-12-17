@@ -15,7 +15,8 @@ namespace MailPolishDesktop
         public string About = "";
         public string Terms = "PO, ETA, ETD, FOB, CIF, DDP, DC, BOL, B/L, ASN, SKU, FCL, LCL, reefer, cold chain, pallet, case pack, demurrage, detention";
         public bool LiveEnabled = true;
-        public int PauseMs = 2000;
+        public bool AutoPrePolish = true;       // 写完停顿后静默预润色，Alt+Enter 或单击零等待替换
+        public int PauseMs = 1800;
         public int DailyCap = 500;
         public string Theme = "light"; // light | dark
         public bool AlwaysShowOrb = false;

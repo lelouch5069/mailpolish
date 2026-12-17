@@ -91,6 +91,14 @@ namespace MailPolishDesktop
         public List<RewriteVersion> Versions = new List<RewriteVersion>();
     }
 
+    public class QuickPolishResult
+    {
+        public bool Changed;
+        public string Original;
+        public string Polished;
+        public List<string> Warnings = new List<string>();
+    }
+
     public static class AiClient
     {
         private static readonly HttpClient Http;
@@ -363,6 +371,73 @@ namespace MailPolishDesktop
                 batch.Results.Add(card);
             }
             return batch;
+        }
+
+        // ---------------------------------------------------------------------
+        // 1b. 极速后台预润色（Superhuman 范式：停顿 ~1.8s 后台静默生成，0 等待一键 / Alt+Enter 替换）
+        //     同时支持英文草稿地道润色、以及直接在 Outlook 正文写中文秒变英文！
+        // ---------------------------------------------------------------------
+        public static async Task<QuickPolishResult> QuickPolishAsync(
+            string replyText, string subject, string quoted, AppSettings settings, CancellationToken ct)
+        {
+            string cleanSrc = TextUtil.ToLF(replyText).Trim();
+            bool hasCjk = Regex.IsMatch(cleanSrc, @"[\u3400-\u9FFF]");
+            string dirId = (settings.LastDirection == "multi" || string.IsNullOrWhiteSpace(settings.LastDirection))
+                ? "executive"
+                : settings.LastDirection;
+            var dir = GetDirection(dirId);
+
+            string system = string.Join("\n", new[]
+            {
+                "You are a fast, sharp English business email editor for international trade and supply chain.",
+                "The writer is a non-native English speaker." + AboutLine(settings),
+                hasCjk
+                    ? "The draft contains Chinese (or mixed Chinese/English). Write ONE crisp, natural, ready-to-send native English email reply conveying the exact meaning."
+                    : "Polish the writer's short email reply into ONE crisp, natural, native business-English version—fix any grammar/spelling issues AND remove Chinglish/awkwardness.",
+                dir.Prompt,
+                "Rules:",
+                "1. Keep EVERY number, quantity, date, time, price, name, PO/container/B/L number, SKU, and unit 100% identical.",
+                "2. Protected terms (keep exact spelling and case): " + TermsLine(settings) + ".",
+                "3. Use " + VariantName(settings) + " English. Plain text only (no markdown). Never add a signature block.",
+                "4. If the English draft is ALREADY completely natural, error-free, and professional, set \"changed\":false and \"text\":\"\". Otherwise set \"changed\":true and return the polished text.",
+                "",
+                "Return only valid json: {\"changed\":true,\"text\":\"...\"}"
+            });
+
+            var userLines = new List<string>();
+            userLines.Add("Email subject: " + (string.IsNullOrWhiteSpace(subject) ? "(none)" : Clip(subject, 160)));
+            if (!string.IsNullOrWhiteSpace(quoted))
+            {
+                userLines.Add("");
+                userLines.Add("Message being replied to (reference only):");
+                userLines.Add("<<<");
+                userLines.Add(Clip(quoted, 900));
+                userLines.Add(">>>");
+            }
+            userLines.Add("");
+            userLines.Add("Writer's draft:");
+            userLines.Add("<<<");
+            userLines.Add(Clip(cleanSrc, 1400));
+            userLines.Add(">>>");
+
+            int maxTokens = Math.Min(1200, 220 + (int)(cleanSrc.Length * 0.9));
+            var root = await CallJsonAsync(settings, system, string.Join("\n", userLines), maxTokens, "none", 0.45, ct);
+
+            string polished = GetStr(root, "text").Replace("\r", "").Trim();
+            bool changedFlag = root.ContainsKey("changed") && root["changed"] is bool ? (bool)root["changed"] : !string.IsNullOrEmpty(polished);
+            bool actuallyChanged = changedFlag && !string.IsNullOrEmpty(polished) && TextUtil.Normalize(polished) != TextUtil.Normalize(cleanSrc);
+
+            var warnings = (!actuallyChanged || hasCjk)
+                ? new List<string>()
+                : TextUtil.InvariantWarnings(cleanSrc, polished, TextUtil.ParseTerms(settings.Terms));
+
+            return new QuickPolishResult
+            {
+                Changed = actuallyChanged,
+                Original = cleanSrc,
+                Polished = actuallyChanged ? polished : "",
+                Warnings = warnings
+            };
         }
 
         // ---------------------------------------------------------------------

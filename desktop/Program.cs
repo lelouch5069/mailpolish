@@ -22,18 +22,25 @@ namespace MailPolishDesktop
         private ThemeColors _theme;
         private readonly OutlookBridge _bridge = new OutlookBridge();
         private FloatingOrbWindow _dock;
+        private QuickPreviewWindow _quickPreview;
         private SelectionToolbarWindow _selBar;
         private PopoverWindow _popover;
         private SettingsWindow _settingsWin;
         private NotifyIcon _tray;
+        private ToolStripMenuItem _trayPrePolishItem;
         private ToolStripMenuItem _traySelBarItem;
         private DispatcherTimer _timer;
         private HwndSource _hotkeySource;
         private const int HotkeyId = 0x4D50;
+        private const int AcceptHotkeyId = 0x4D51;
+        private bool _acceptHotkeyRegistered = false;
 
-        // 静默实时检查状态
+        // 静默预润色 & 实时检查状态
         private string _lastDocKey = "";
         private string _prevBody = null;
+        private string _lastPrePolishedBody = "";
+        private bool _prePolishClean = false;
+        private CancellationTokenSource _prePolishCts;
         private readonly Dictionary<string, CheckCardResult> _cache = new Dictionary<string, CheckCardResult>();
         private readonly HashSet<string> _checkedClean = new HashSet<string>();
         private readonly HashSet<string> _dismissedKeys = new HashSet<string>();
@@ -42,8 +49,10 @@ namespace MailPolishDesktop
         private bool _hiddenForSession = false;
         private bool _manualSummoned = false;
 
-        // 无闪烁光标停顿计时（仅用于触发静默后台检查，绝不移动或闪烁角落图标！）
+        // 无闪烁输入停顿计时（支持 Classic + New Outlook 双端纯 Win32 检测，绝不移动或闪烁角落图标！）
         private Rect _lastCaretSample = Rect.Empty;
+        private uint _lastInputTick = 0;
+        private System.Windows.Point _lastMouseSample = new System.Windows.Point(-9999, -9999);
         private DateTime _lastActivityAt = DateTime.MinValue;
         private bool _dirtyForLiveCheck = false;
 
@@ -59,8 +68,10 @@ namespace MailPolishDesktop
             _theme = ThemeColors.Create(_settings.Theme == "dark");
 
             _dock = new FloatingOrbWindow(_theme);
+            _dock.SetPrePolishChecked(_settings.AutoPrePolish);
             _dock.SetSelectionBarChecked(_settings.SelectionBarEnabled);
             _dock.SetTopAnchorChecked(_settings.DockAnchor != "bottom_right");
+            _quickPreview = new QuickPreviewWindow(_theme);
             _selBar = new SelectionToolbarWindow(_theme);
             _popover = new PopoverWindow(_settings, _theme, _bridge);
 
@@ -94,7 +105,7 @@ namespace MailPolishDesktop
             _timer.Tick += OnPollTick;
             _timer.Start();
 
-            ShowBalloon("MailPolish 桌面助手已运行", "写完回复后直接点编辑区右上角「✨ 润色」（无需全选，自动跳过签名和历史邮件），或按 Ctrl+Shift+M 一键润色。");
+            ShowBalloon("MailPolish 桌面助手已运行", "写完回复停顿 1.8 秒后台自动预润色，按 Alt+Enter 零点击瞬间替换（支持直接写中文秒转英文），或按 Ctrl+Shift+M 对比 3 个专业方向。");
         }
 
         private void WireEvents()
@@ -102,6 +113,7 @@ namespace MailPolishDesktop
             _dock.OrbClicked += () =>
             {
                 _selBar.Hide();
+                HideQuickPreview(true);
                 if (_popover.IsVisible)
                 {
                     _popover.Hide();
@@ -116,14 +128,29 @@ namespace MailPolishDesktop
             _dock.QuickRewriteClicked += () =>
             {
                 _selBar.Hide();
+                HideQuickPreview(true);
                 _popover.TriggerInstantPolish(_dock);
             };
 
             _dock.QuickChineseClicked += () =>
             {
                 _selBar.Hide();
+                HideQuickPreview(true);
                 _bridge.Poll(true);
                 OpenPopoverOn("chinese");
+            };
+
+            _quickPreview.AcceptClicked += res => AcceptQuickPreview(res);
+            _quickPreview.ExpandMultiClicked += () =>
+            {
+                HideQuickPreview(true);
+                _popover.TriggerInstantPolish(_dock, true);
+            };
+            _quickPreview.DismissClicked += () =>
+            {
+                if (_quickPreview.CurrentResult != null)
+                    _lastPrePolishedBody = TextUtil.Normalize(_quickPreview.CurrentResult.Original);
+                SetAcceptHotkeyActive(false);
             };
 
             _dock.OrbDragged += (rightEdgeDip, topEdgeDip) =>
@@ -143,23 +170,27 @@ namespace MailPolishDesktop
                     SettingsStore.Save(_settings);
                 }
                 if (_popover.IsVisible) _popover.PositionNearOrb(_dock);
+                if (_quickPreview.IsVisible && _quickPreview.CurrentResult != null) _quickPreview.ShowBelowDock(_dock, _quickPreview.CurrentResult);
             };
 
             _dock.MenuAction += cmd =>
             {
                 _selBar.Hide();
+                HideQuickPreview(true);
                 if (cmd == "rewrite") { _popover.TriggerInstantPolish(_dock); }
                 else if (cmd == "chinese") { _bridge.Poll(true); OpenPopoverOn("chinese"); }
                 else if (cmd == "fullcheck") { _bridge.Poll(true); OpenPopoverOn("check"); RunFullCheckAsync(); }
+                else if (cmd == "toggle_prepolish") { ToggleAutoPrePolish(); }
                 else if (cmd == "toggle_selbar") { ToggleSelectionBar(); }
                 else if (cmd == "toggle_anchor") { ToggleDockAnchor(); }
                 else if (cmd == "settings") { OpenSettings(); }
                 else if (cmd == "theme") { ToggleTheme(); }
-                else if (cmd == "hide") { _hiddenForSession = true; _manualSummoned = false; _popover.Hide(); _selBar.Hide(); _dock.Hide(); }
+                else if (cmd == "hide") { _hiddenForSession = true; _manualSummoned = false; _popover.Hide(); _selBar.Hide(); HideQuickPreview(true); _dock.Hide(); }
             };
 
             _selBar.ActionSelected += (actionId, selectedText) =>
             {
+                HideQuickPreview(true);
                 _popover.TriggerSelectionAction(actionId, selectedText, _pendingSelMousePos);
             };
 
@@ -176,9 +207,15 @@ namespace MailPolishDesktop
             _popover.ReplaceSucceeded += () =>
             {
                 _selBar.Hide();
+                HideQuickPreview(true);
                 var latest = _bridge.Poll(true);
-                if (latest != null) _prevBody = latest.BodyNoSignature ?? "";
+                if (latest != null)
+                {
+                    _prevBody = latest.BodyNoSignature ?? "";
+                    _lastPrePolishedBody = TextUtil.Normalize(_prevBody);
+                }
                 _dirtyForLiveCheck = false;
+                _lastInputTick = NativeWin32.GetLastInputTick();
             };
         }
 
@@ -195,7 +232,10 @@ namespace MailPolishDesktop
             menu.Items.Add("🔍 立即检查当前 Outlook 邮件", null, (s, e) => { SummonManually("check"); RunFullCheckAsync(); });
             menu.Items.Add("💬 中文直写英文邮件", null, (s, e) => SummonManually("chinese"));
             menu.Items.Add(new ToolStripSeparator());
-            _traySelBarItem = new ToolStripMenuItem("⚡ 划词弹出快捷改写条") { Checked = _settings.SelectionBarEnabled };
+            _trayPrePolishItem = new ToolStripMenuItem("⚡ 停顿自动预润色 (Alt+Enter)") { Checked = _settings.AutoPrePolish };
+            _trayPrePolishItem.Click += (s, e) => ToggleAutoPrePolish();
+            menu.Items.Add(_trayPrePolishItem);
+            _traySelBarItem = new ToolStripMenuItem("✂ 划词弹出快捷改写条") { Checked = _settings.SelectionBarEnabled };
             _traySelBarItem.Click += (s, e) => ToggleSelectionBar();
             menu.Items.Add(_traySelBarItem);
             menu.Items.Add("🎨 切换浅色 / 深色模式", null, (s, e) => ToggleTheme());
@@ -218,12 +258,70 @@ namespace MailPolishDesktop
             catch { }
         }
 
+        private void SetAcceptHotkeyActive(bool active)
+        {
+            if (_hotkeySource == null) return;
+            if (active && !_acceptHotkeyRegistered)
+            {
+                try { _acceptHotkeyRegistered = NativeWin32.RegisterHotKey(_hotkeySource.Handle, AcceptHotkeyId, NativeWin32.MOD_ALT, NativeWin32.VK_RETURN); }
+                catch { _acceptHotkeyRegistered = false; }
+            }
+            else if (!active && _acceptHotkeyRegistered)
+            {
+                try { NativeWin32.UnregisterHotKey(_hotkeySource.Handle, AcceptHotkeyId); } catch { }
+                _acceptHotkeyRegistered = false;
+            }
+        }
+
+        private void HideQuickPreview(bool cancelPending = false)
+        {
+            if (cancelPending && _prePolishCts != null)
+            {
+                try { _prePolishCts.Cancel(); } catch { }
+                _prePolishCts = null;
+            }
+            if (_quickPreview != null && _quickPreview.IsVisible) _quickPreview.Hide();
+            SetAcceptHotkeyActive(false);
+        }
+
+        private void AcceptQuickPreview(QuickPolishResult res)
+        {
+            HideQuickPreview(true);
+            if (res == null || string.IsNullOrWhiteSpace(res.Polished)) return;
+            var outcome = _bridge.ReplaceSelectionOrDraft(res.Polished, true);
+            if (outcome.Ok)
+            {
+                _prevBody = res.Polished;
+                _lastPrePolishedBody = TextUtil.Normalize(res.Polished);
+                _dirtyForLiveCheck = false;
+                _prePolishClean = true;
+                _lastInputTick = NativeWin32.GetLastInputTick();
+                _bridge.RefocusLastOutlook();
+                UpdateDockBadge();
+            }
+            else
+            {
+                _popover.UpdateFooterStatus(outcome.Message);
+                OpenPopoverOn("rewrite");
+            }
+        }
+
         private IntPtr HotkeyWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            if (msg == NativeWin32.WM_HOTKEY && wParam.ToInt32() == AcceptHotkeyId)
+            {
+                handled = true;
+                if (_quickPreview != null && _quickPreview.IsVisible && _quickPreview.CurrentResult != null)
+                    AcceptQuickPreview(_quickPreview.CurrentResult);
+                else
+                    SetAcceptHotkeyActive(false);
+                return IntPtr.Zero;
+            }
             if (msg == NativeWin32.WM_HOTKEY && wParam.ToInt32() == HotkeyId)
             {
                 handled = true;
                 _selBar.Hide();
+                HideQuickPreview(true);
                 if (_popover.IsVisible) { _popover.Hide(); _bridge.RefocusLastOutlook(); }
                 else if (_activeCards.Count > 0) SummonManually("check");
                 else
@@ -265,6 +363,7 @@ namespace MailPolishDesktop
         private void OpenSettings()
         {
             _selBar.Hide();
+            HideQuickPreview(true);
             if (_settingsWin != null && _settingsWin.IsVisible) { _settingsWin.Activate(); return; }
             string exePath = Assembly.GetExecutingAssembly().Location;
             _settingsWin = new SettingsWindow(_settings, _theme, exePath);
@@ -273,8 +372,11 @@ namespace MailPolishDesktop
                 _settings = newSettings;
                 _theme = ThemeColors.Create(_settings.Theme == "dark");
                 _dock.ApplyTheme(_theme);
+                _dock.SetPrePolishChecked(_settings.AutoPrePolish);
                 _dock.SetSelectionBarChecked(_settings.SelectionBarEnabled);
+                if (_trayPrePolishItem != null) _trayPrePolishItem.Checked = _settings.AutoPrePolish;
                 if (_traySelBarItem != null) _traySelBarItem.Checked = _settings.SelectionBarEnabled;
+                _quickPreview.ApplyTheme(_theme);
                 _selBar.ApplyTheme(_theme);
                 _popover.UpdateThemeAndSettings(_settings, _theme);
                 UpdateDockBadge();
@@ -282,6 +384,15 @@ namespace MailPolishDesktop
             };
             _settingsWin.Show();
             _settingsWin.Activate();
+        }
+
+        private void ToggleAutoPrePolish()
+        {
+            _settings.AutoPrePolish = !_settings.AutoPrePolish;
+            SettingsStore.Save(_settings);
+            _dock.SetPrePolishChecked(_settings.AutoPrePolish);
+            if (_trayPrePolishItem != null) _trayPrePolishItem.Checked = _settings.AutoPrePolish;
+            if (!_settings.AutoPrePolish) HideQuickPreview(true);
         }
 
         private void ToggleSelectionBar()
@@ -311,6 +422,7 @@ namespace MailPolishDesktop
             SettingsStore.Save(_settings);
             _theme = ThemeColors.Create(_settings.Theme == "dark");
             _dock.ApplyTheme(_theme);
+            _quickPreview.ApplyTheme(_theme);
             _selBar.ApplyTheme(_theme);
             _popover.UpdateThemeAndSettings(_settings, _theme);
             UpdateDockBadge();
@@ -334,11 +446,19 @@ namespace MailPolishDesktop
                     _lastDocKey = snap.DocKey;
                     _lastCaretSample = Rect.Empty;
                     _dirtyForLiveCheck = false;
+                    _lastPrePolishedBody = "";
+                    _prePolishClean = false;
+                    _lastInputTick = NativeWin32.GetLastInputTick();
+                    _lastMouseSample = _bridge.GetMouseScreenPos();
                     _selBar.Hide();
+                    HideQuickPreview(true);
                     ResetDraftWatcher(snap.BodyNoSignature);
                 }
 
-                // 1) 角落胶囊：稳稳停靠在编辑区右下角，绝不跟随光标乱跑或闪烁！
+                // 动态 Alt+Enter 仅在 Outlook 处于前台且预润色微卡片可见时激活，离开瞬间即刻释放！
+                SetAcceptHotkeyActive(!ownFg && _quickPreview.IsVisible && !_popover.IsVisible);
+
+                // 1) 角落胶囊：稳稳停靠在编辑区右上角，绝不跟随光标乱跑或闪烁！
                 if (!_hiddenForSession)
                 {
                     if (!ownFg && !_dock.IsPointerHovering && !_dock.IsUserDragging)
@@ -346,24 +466,29 @@ namespace MailPolishDesktop
                     if (!_dock.IsVisible) _dock.Show();
                 }
 
-                // 2) 划词快捷条：仅监测鼠标左键在编辑区内的拖拽/双击松手事件
-                if (!ownFg && _settings.SelectionBarEnabled && !_popover.IsVisible)
+                // 2) 鼠标检测（划词快捷条 + 点击回编辑器自动收起预润色卡，避开自身悬浮卡坐标）
+                var curMouse = _bridge.GetMouseScreenPos();
+                bool mouseDown = !ownFg && !_popover.IsVisible && _bridge.IsMouseLeftDown();
+                bool onOwnOverlay = _quickPreview.ContainsScreenPoint(curMouse) || _dock.IsPointerHovering;
+
+                if (!ownFg && !_popover.IsVisible)
                 {
-                    bool mouseDown = _bridge.IsMouseLeftDown();
                     if (mouseDown && !_wasMouseLeftDown)
                     {
-                        _mouseDownPos = _bridge.GetMouseScreenPos();
-                        if (_selBar.IsVisible) _selBar.Hide();
+                        _mouseDownPos = curMouse;
+                        if (!onOwnOverlay)
+                        {
+                            if (_selBar.IsVisible) _selBar.Hide();
+                            if (_quickPreview.IsVisible) HideQuickPreview(false);
+                        }
                         _pendingSelCheckAt = DateTime.MinValue;
                     }
-                    else if (!mouseDown && _wasMouseLeftDown)
+                    else if (!mouseDown && _wasMouseLeftDown && _settings.SelectionBarEnabled)
                     {
-                        var upPos = _bridge.GetMouseScreenPos();
-                        // 松手位置在 Outlook 编辑区内才检查是否有选中文字
-                        if (snap.EditorScreenRect.Contains(upPos))
+                        var upPos = curMouse;
+                        if (!onOwnOverlay && snap.EditorScreenRect.Contains(upPos))
                         {
                             double dragDist = Math.Abs(upPos.X - _mouseDownPos.X) + Math.Abs(upPos.Y - _mouseDownPos.Y);
-                            // 拖拽选区 或 双击选词：稍等 70ms 读取选区
                             if (dragDist >= 6 || (now - _lastActivityAt).TotalMilliseconds < 450)
                             {
                                 _pendingSelCheckAt = now.AddMilliseconds(70);
@@ -377,7 +502,7 @@ namespace MailPolishDesktop
                     }
                     _wasMouseLeftDown = mouseDown;
 
-                    if (_pendingSelCheckAt != DateTime.MinValue && now >= _pendingSelCheckAt)
+                    if (_settings.SelectionBarEnabled && _pendingSelCheckAt != DateTime.MinValue && now >= _pendingSelCheckAt)
                     {
                         _pendingSelCheckAt = DateTime.MinValue;
                         string sel = _bridge.ReadCurrentSelectionQuick();
@@ -393,29 +518,50 @@ namespace MailPolishDesktop
                     _pendingSelCheckAt = DateTime.MinValue;
                 }
 
-                // 3) 仅记录光标变动以触发停顿 2 秒后的静默检查（若用户开始打字则顺手隐藏划词条）
-                if (!ownFg && snap.HasCaretRect && !snap.CaretScreenRect.IsEmpty)
+                // 3) 纯 Win32 键盘与光标活动检测（同时覆盖 Classic + New Outlook；按住 Alt 准备按 Alt+Enter 时不误伤！）
+                if (!ownFg && !_popover.IsVisible)
                 {
-                    bool caretMoved = _lastCaretSample.IsEmpty
-                        || Math.Abs(snap.CaretScreenRect.Right - _lastCaretSample.Right) > 3
-                        || Math.Abs(snap.CaretScreenRect.Top - _lastCaretSample.Top) > 3;
-                    if (caretMoved)
+                    uint inputTick = NativeWin32.GetLastInputTick();
+                    bool mouseMoved = Math.Abs(curMouse.X - _lastMouseSample.X) > 2 || Math.Abs(curMouse.Y - _lastMouseSample.Y) > 2;
+                    bool altOrCtrl = NativeWin32.IsAltOrCtrlDown();
+                    bool keyboardActive = _lastInputTick != 0 && inputTick != _lastInputTick && !mouseMoved && !mouseDown && !altOrCtrl;
+                    _lastInputTick = inputTick;
+                    _lastMouseSample = curMouse;
+
+                    bool caretMoved = false;
+                    if (snap.HasCaretRect && !snap.CaretScreenRect.IsEmpty)
                     {
-                        _lastCaretSample = snap.CaretScreenRect;
+                        caretMoved = _lastCaretSample.IsEmpty
+                            || Math.Abs(snap.CaretScreenRect.Right - _lastCaretSample.Right) > 3
+                            || Math.Abs(snap.CaretScreenRect.Top - _lastCaretSample.Top) > 3;
+                        if (caretMoved) _lastCaretSample = snap.CaretScreenRect;
+                    }
+
+                    if (keyboardActive || (caretMoved && !mouseDown && !altOrCtrl))
+                    {
                         _lastActivityAt = now;
                         _dirtyForLiveCheck = true;
+                        _prePolishClean = false;
                         if (_selBar.IsVisible && !_wasMouseLeftDown) _selBar.Hide();
+                        if (_quickPreview.IsVisible) HideQuickPreview(true);
+                        else if (_prePolishCts != null) { try { _prePolishCts.Cancel(); } catch { } _prePolishCts = null; }
                     }
                 }
 
-                // 4) 停顿满 PauseMs 后静默后台检查（打字期间零 COM 调用）
-                if (_settings.LiveEnabled && !string.IsNullOrWhiteSpace(_settings.ApiKey) && !_checkingLive && _dirtyForLiveCheck)
+                // 4) 停顿满 PauseMs 后触发：优先「静默后台预润色 (Alt+Enter 零点击替换)」，关闭时回退「静默语法检查」
+                if (!ownFg && !_popover.IsVisible && !_quickPreview.IsVisible && !string.IsNullOrWhiteSpace(_settings.ApiKey) && !_checkingLive && _dirtyForLiveCheck)
                 {
                     if ((now - _lastActivityAt).TotalMilliseconds >= _settings.PauseMs)
                     {
                         _dirtyForLiveCheck = false;
                         var fresh = _bridge.Poll(true);
-                        if (fresh != null && fresh.IsCompose) CheckDraftDiffAfterPause(fresh);
+                        if (fresh != null && fresh.IsCompose)
+                        {
+                            if (_settings.AutoPrePolish)
+                                RunAutoPrePolishAsync(fresh);
+                            else if (_settings.LiveEnabled)
+                                CheckDraftDiffAfterPause(fresh);
+                        }
                     }
                 }
             }
@@ -424,11 +570,66 @@ namespace MailPolishDesktop
                 _wasMouseLeftDown = false;
                 _pendingSelCheckAt = DateTime.MinValue;
                 if (_selBar.IsVisible) _selBar.Hide();
+                HideQuickPreview(true);
                 if (!_settings.AlwaysShowOrb && !_manualSummoned)
                 {
                     if (_popover.IsVisible) _popover.Hide();
                     if (_dock.IsVisible) _dock.Hide();
                 }
+            }
+        }
+
+        private async void RunAutoPrePolishAsync(OutlookSnapshot snap)
+        {
+            string body = (snap.BodyNoSignature ?? "").Trim();
+            if (body.Length < 8 || body.Length > 1400) return;
+            if (_prevBody != null && body == _prevBody) return;
+
+            string norm = TextUtil.Normalize(body);
+            if (norm == _lastPrePolishedBody) return;
+
+            // 至少包含 2 个英文词 或 3 个中文汉字，避免对纯问候/单号误触发
+            int cjkCount = System.Text.RegularExpressions.Regex.Matches(body, @"[\u3400-\u9FFF]").Count;
+            int latinWords = System.Text.RegularExpressions.Regex.Matches(body, @"[A-Za-z]{2,}").Count;
+            if (cjkCount < 3 && latinWords < 2) return;
+
+            _prevBody = body;
+            if (_prePolishCts != null) { try { _prePolishCts.Cancel(); } catch { } }
+            var cts = new CancellationTokenSource();
+            _prePolishCts = cts;
+
+            _checkingLive = true;
+            UpdateDockBadge();
+            try
+            {
+                var res = await AiClient.QuickPolishAsync(body, snap.Subject, snap.Quoted, _settings, cts.Token);
+                if (cts.IsCancellationRequested || snap.DocKey != _lastDocKey || _dirtyForLiveCheck || _popover.IsVisible || _bridge.IsOwnWindowForeground())
+                    return;
+
+                var liveNow = _bridge.Poll(false);
+                if (liveNow == null || !liveNow.IsCompose || liveNow.DocKey != snap.DocKey)
+                    return;
+
+                _lastPrePolishedBody = norm;
+                if (res.Changed)
+                {
+                    _prePolishClean = false;
+                    if (!_dock.IsVisible) _dock.Show();
+                    _quickPreview.ShowBelowDock(_dock, res);
+                    SetAcceptHotkeyActive(true);
+                }
+                else
+                {
+                    _prePolishClean = true;
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+            finally
+            {
+                if (_prePolishCts == cts) _prePolishCts = null;
+                _checkingLive = false;
+                UpdateDockBadge();
             }
         }
 
@@ -563,7 +764,7 @@ namespace MailPolishDesktop
                 _dock.SetState(OrbVisualState.Issues, _activeCards.Count, _activeCards[0].PrimaryType);
                 return;
             }
-            _dock.SetState(_checkedClean.Count > 0 ? OrbVisualState.Clean : OrbVisualState.Ready, 0, "clarity");
+            _dock.SetState((_checkedClean.Count > 0 || _prePolishClean) ? OrbVisualState.Clean : OrbVisualState.Ready, 0, "clarity");
         }
 
         /// <summary>
@@ -642,10 +843,17 @@ namespace MailPolishDesktop
                     new IssueDetail { Type = "grammar", Original = "still did not receive", Suggestion = "have not yet received", Explain = "用现在完成时更贴合未收到现状" }
                 }
             });
-            _dock.SetState(OrbVisualState.Issues, 2, "clarity");
+            _dock.SetState(OrbVisualState.Ready, 0, "clarity");
             _dock.Left = 520;
-            _dock.Top = 360;
+            _dock.Top = 120;
             _dock.Show();
+
+            _quickPreview.ShowBelowDock(_dock, new QuickPolishResult
+            {
+                Changed = true,
+                Original = "Hello Everyone, have your been ever here before",
+                Polished = "Hi everyone, has anyone been here before?"
+            });
 
             _selBar.ShowAbovePoint(new System.Windows.Point(420, 260), "Please kindly be noted PO 4500123");
 
@@ -662,7 +870,8 @@ namespace MailPolishDesktop
                     }
                 });
             _popover.SwitchTab("rewrite");
-            _popover.PositionNearOrb(_dock);
+            _popover.Left = 60;
+            _popover.Top = 80;
             _popover.Show();
 
             if (!string.IsNullOrEmpty(shotDir))
@@ -675,6 +884,7 @@ namespace MailPolishDesktop
                     {
                         Directory.CreateDirectory(shotDir);
                         SaveVisualPng(_dock, Path.Combine(shotDir, "dock_pill.png"));
+                        SaveVisualPng(_quickPreview, Path.Combine(shotDir, "quick_preview.png"));
                         SaveVisualPng(_selBar, Path.Combine(shotDir, "selection_bar.png"));
                         SaveVisualPng(_popover, Path.Combine(shotDir, "popover_rewrite.png"));
                     }
@@ -702,6 +912,7 @@ namespace MailPolishDesktop
         private void ExitApp()
         {
             try { if (_timer != null) _timer.Stop(); } catch { }
+            try { HideQuickPreview(true); } catch { }
             try { if (_hotkeySource != null) NativeWin32.UnregisterHotKey(_hotkeySource.Handle, HotkeyId); } catch { }
             try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch { }
             WpfApp.Current.Shutdown();

@@ -27,6 +27,7 @@ namespace MailPolishDesktop
         private ComboBox _themeCombo;
         private TextBox _capBox;
         private CheckBox _liveCheck;
+        private CheckBox _autoPrePolishCheck;
         private CheckBox _selBarCheck;
         private CheckBox _alwaysOrbCheck;
         private CheckBox _autoStartCheck;
@@ -146,10 +147,12 @@ namespace MailPolishDesktop
 
             // 卡片 3：悬浮与习惯
             var g3 = MakeGroup("悬浮助手与使用习惯");
+            _autoPrePolishCheck = new CheckBox { Content = "写完停顿后静默预润色回复（按 Alt+Enter 或单击预览卡零等待替换，支持中/英文）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
             _selBarCheck = new CheckBox { Content = "划词选中邮件文字后，在上方弹出快捷改写条（打字时完全隐藏不打扰）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
-            _liveCheck = new CheckBox { Content = "写完停顿 2 秒后在右下角静默提示语法/表达建议（Flash 极速模式）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
+            _liveCheck = new CheckBox { Content = "关闭自动预润色时，仅在右上角徽标静默提示语法建议", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
             _alwaysOrbCheck = new CheckBox { Content = "未打开 Outlook 时也保留角落助手（方便随时唤出改写/中文直写）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
             _autoStartCheck = new CheckBox { Content = "随 Windows 开机自动启动", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 10) };
+            g3.Children.Add(_autoPrePolishCheck);
             g3.Children.Add(_selBarCheck);
             g3.Children.Add(_liveCheck);
             g3.Children.Add(_alwaysOrbCheck);
@@ -186,12 +189,12 @@ namespace MailPolishDesktop
             rowGrid2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             var l2 = new StackPanel();
-            l2.Children.Add(MakeLabel("停顿自动检查间隔"));
+            l2.Children.Add(MakeLabel("停顿自动预润色间隔"));
             _pauseCombo = new ComboBox { Padding = new Thickness(8, 5, 8, 5) };
             _pauseCombo.Items.Add(new ComboBoxItem { Tag = 1500, Content = "1.5 秒" });
-            _pauseCombo.Items.Add(new ComboBoxItem { Tag = 2000, Content = "2 秒" });
-            _pauseCombo.Items.Add(new ComboBoxItem { Tag = 3000, Content = "3 秒" });
-            _pauseCombo.Items.Add(new ComboBoxItem { Tag = 5000, Content = "5 秒" });
+            _pauseCombo.Items.Add(new ComboBoxItem { Tag = 1800, Content = "1.8 秒（推荐）" });
+            _pauseCombo.Items.Add(new ComboBoxItem { Tag = 2500, Content = "2.5 秒" });
+            _pauseCombo.Items.Add(new ComboBoxItem { Tag = 4000, Content = "4 秒" });
             l2.Children.Add(_pauseCombo);
             Grid.SetColumn(l2, 0);
 
@@ -347,6 +350,7 @@ namespace MailPolishDesktop
             SelectByTag(_themeCombo, _settings.Theme == "dark" ? "dark" : "light");
             SelectByTag(_pauseCombo, _settings.PauseMs);
             _capBox.Text = _settings.DailyCap.ToString();
+            _autoPrePolishCheck.IsChecked = _settings.AutoPrePolish;
             _selBarCheck.IsChecked = _settings.SelectionBarEnabled;
             _liveCheck.IsChecked = _settings.LiveEnabled;
             _alwaysOrbCheck.IsChecked = _settings.AlwaysShowOrb;
@@ -380,7 +384,8 @@ namespace MailPolishDesktop
                 Terms = _termsBox.Text.Trim(),
                 Variant = (((ComboBoxItem)_variantCombo.SelectedItem).Tag ?? "US").ToString(),
                 Theme = (((ComboBoxItem)_themeCombo.SelectedItem).Tag ?? "light").ToString(),
-                PauseMs = int.Parse((((ComboBoxItem)_pauseCombo.SelectedItem).Tag ?? 2000).ToString()),
+                PauseMs = int.Parse((((ComboBoxItem)_pauseCombo.SelectedItem).Tag ?? 1800).ToString()),
+                AutoPrePolish = _autoPrePolishCheck.IsChecked == true,
                 SelectionBarEnabled = _selBarCheck.IsChecked == true,
                 LiveEnabled = _liveCheck.IsChecked == true,
                 AlwaysShowOrb = _alwaysOrbCheck.IsChecked == true,

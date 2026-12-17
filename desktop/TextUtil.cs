@@ -97,6 +97,8 @@ namespace MailPolishDesktop
             return new EmailParts { Mine = mine, Quoted = s.Substring(cut), MineEndOffset = mine.Length };
         }
 
+        private static readonly Regex DividerLineRegex = new Regex(@"^\s*(?:(?:[_\uFF3F\-\u2013\u2014\u2015\u2500\u2501\u2550\u203E=~*][ \t]*){3,}|\uFFFC)\s*$");
+
         public static int FindSignatureStart(string text)
         {
             string s = ToLF(text);
@@ -111,7 +113,7 @@ namespace MailPolishDesktop
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 nonEmpty++;
                 if (nonEmpty > 15) break;
-                if (Regex.IsMatch(line, @"^\s*--\s*$")) return lineStart;
+                if (Regex.IsMatch(line, @"^\s*--\s*$")) return IncludeLeadingDivider(s, starts, k);
                 if (SignoffRegex.IsMatch(line))
                 {
                     string next = null;
@@ -123,10 +125,33 @@ namespace MailPolishDesktop
                         if (!string.IsNullOrEmpty(nl)) { next = nl; break; }
                     }
                     if (next != null && LooksLikeSentence(next)) return -1;
-                    return lineStart;
+                    return IncludeLeadingDivider(s, starts, k);
                 }
             }
             return -1;
+        }
+
+        /// <summary>
+        /// 若签名结束语（如 Best Regards）正上方紧邻空行与横线分割线（____ / ---- / ────），
+        /// 把分割线一并归入签名区域，防止整封替换时把签名上的分割线删掉。
+        /// </summary>
+        private static int IncludeLeadingDivider(string s, List<int> starts, int sigLineIdx)
+        {
+            int cutIdx = sigLineIdx;
+            for (int p = sigLineIdx - 1; p >= 0; p--)
+            {
+                int ls = starts[p];
+                int le = (p + 1 < starts.Count) ? starts[p + 1] - 1 : s.Length;
+                string line = s.Substring(ls, le - ls);
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                if (DividerLineRegex.IsMatch(line))
+                {
+                    cutIdx = p;
+                    continue;
+                }
+                break;
+            }
+            return starts[cutIdx];
         }
 
         public static string StripSignature(string mine)
@@ -134,7 +159,8 @@ namespace MailPolishDesktop
             string s = ToLF(mine);
             int sig = FindSignatureStart(s);
             string body = sig >= 0 ? s.Substring(0, sig) : s;
-            body = Regex.Replace(body, @"(?:\n[ \t]*_{4,}[ \t]*)+[\s]*$", "");
+            // 再兜底去掉正文末尾任何独立分割线或不可见对象占位符（如 HTML <hr> 对应的 \uFFFC）
+            body = Regex.Replace(body, @"(?:\n[ \t]*(?:(?:[_\uFF3F\-\u2013\u2014\u2015\u2500\u2501\u2550\u203E=~*][ \t]*){3,}|\uFFFC)[ \t]*)+[\s]*$", "");
             return body.TrimEnd();
         }
 

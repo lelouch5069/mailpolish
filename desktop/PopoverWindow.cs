@@ -98,6 +98,25 @@ namespace MailPolishDesktop
                     e.Handled = true;
                     Hide();
                     _bridge.RefocusLastOutlook();
+                    return;
+                }
+                if ((Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt
+                    && (_activeTab == "rewrite" || _activeTab == "chinese")
+                    && _lastRewrite != null && _lastRewrite.Versions.Count > 0)
+                {
+                    Key k = (e.Key == Key.System) ? e.SystemKey : e.Key;
+                    int pick = -1;
+                    if (k == Key.D1 || k == Key.NumPad1) pick = 0;
+                    else if (k == Key.D2 || k == Key.NumPad2) pick = 1;
+                    else if (k == Key.D3 || k == Key.NumPad3) pick = 2;
+                    if (pick >= 0 && pick < _lastRewrite.Versions.Count)
+                    {
+                        e.Handled = true;
+                        var chosen = _lastRewrite.Versions[pick];
+                        RunReplaceSafely(() => _lastRewriteFromChinese
+                            ? _bridge.InsertAtCursor(chosen.Text)
+                            : _bridge.ReplaceSelectionOrDraft(chosen.Text, _rwPreferWhole));
+                    }
                 }
             };
             Deactivated += (s, e) =>
@@ -191,8 +210,15 @@ namespace MailPolishDesktop
         /// <summary>
         /// 写完回复后一键直达：无需手动全选，自动抓取你的整段回复（跳过签名和历史往来邮件）并立刻开始生成改写！
         /// </summary>
-        public void TriggerInstantPolish(FloatingOrbWindow dock)
+        public void TriggerInstantPolish(FloatingOrbWindow dock, bool forceMulti = false)
         {
+            if (forceMulti && _settings.LastDirection != "multi")
+            {
+                _settings.LastDirection = "multi";
+                SavePrefs();
+                BuildDirectionChips();
+                UpdateGenerateLabel();
+            }
             var snap = _bridge.Poll(true);
             SwitchTab("rewrite");
             if (snap != null && snap.IsCompose)
@@ -1044,29 +1070,49 @@ namespace MailPolishDesktop
                 };
 
                 var cardGrid = new Grid();
-                cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
+                cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-                var stripe = new Border { Background = accentColor };
+                var stripe = new Border
+                {
+                    Width = 3,
+                    CornerRadius = new CornerRadius(1.5),
+                    Background = accentColor,
+                    Margin = new Thickness(6, 9, 0, 9)
+                };
                 Grid.SetColumn(stripe, 0);
                 cardGrid.Children.Add(stripe);
 
-                var inner = new StackPanel { Margin = new Thickness(10, 8, 10, 8) };
+                var inner = new StackPanel { Margin = new Thickness(8, 8, 10, 8) };
 
-                // 顶行：轻量方向标签 + 对比开关
+                // 顶行：轻量方向标签 + 快捷键提示 + 对比开关
                 var head = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+                var headRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                DockPanel.SetDock(headRight, Dock.Right);
+                if (idx < 3)
+                {
+                    headRight.Children.Add(new TextBlock
+                    {
+                        Text = "Alt+" + (idx + 1),
+                        FontSize = 10.5,
+                        Foreground = _theme.Muted,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 6, 0),
+                        ToolTip = "直接按键盘 Alt+" + (idx + 1) + " 零点击应用此版本"
+                    });
+                }
                 if (!_lastRewriteFromChinese)
                 {
                     var diffBtn = MakeMiniBtn(showDiff ? "编辑" : "对比");
-                    DockPanel.SetDock(diffBtn, Dock.Right);
                     diffBtn.Click += (s, e) =>
                     {
                         if (_diffShownIdx.Contains(idx)) _diffShownIdx.Remove(idx);
                         else _diffShownIdx.Add(idx);
                         RenderRewriteResults(panel, res);
                     };
-                    head.Children.Add(diffBtn);
+                    headRight.Children.Add(diffBtn);
                 }
+                head.Children.Add(headRight);
                 var pill = new Border
                 {
                     Background = _theme.IsDark ? _theme.PrimarySoft : ThemeColors.BrushOf(dir.BgHex),
@@ -1133,6 +1179,7 @@ namespace MailPolishDesktop
                 var applyBtn = MakeActionBtn(_lastRewriteFromChinese ? "插入" : "替换", true);
                 applyBtn.Padding = new Thickness(12, 4, 12, 4);
                 applyBtn.Margin = new Thickness(0, 0, 5, 0);
+                if (idx < 3) applyBtn.ToolTip = (_lastRewriteFromChinese ? "插入到光标处" : "替换回 Outlook") + " (快捷键 Alt+" + (idx + 1) + ")";
                 applyBtn.Click += (s, e) =>
                 {
                     RunReplaceSafely(() => _lastRewriteFromChinese

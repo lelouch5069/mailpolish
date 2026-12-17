@@ -36,6 +36,7 @@ namespace MailPolishDesktop
         private readonly Button _btnQuickChinese;
         private readonly Border _divider;
         private Storyboard _spinStory;
+        private MenuItem _prePolishMenuItem;
         private MenuItem _selBarMenuItem;
         private MenuItem _anchorMenuItem;
 
@@ -324,7 +325,10 @@ namespace MailPolishDesktop
             addItem("🔍 立即全文检查", "fullcheck");
             addItem("💬 中文直写英文邮件", "chinese");
             cm.Items.Add(new Separator());
-            _selBarMenuItem = new MenuItem { Header = "⚡ 划词弹出快捷改写条", IsCheckable = true, IsChecked = true };
+            _prePolishMenuItem = new MenuItem { Header = "⚡ 停顿自动预润色（Alt+Enter 一键采纳）", IsCheckable = true, IsChecked = true };
+            _prePolishMenuItem.Click += (s, e) => { if (MenuAction != null) MenuAction("toggle_prepolish"); };
+            cm.Items.Add(_prePolishMenuItem);
+            _selBarMenuItem = new MenuItem { Header = "✂ 划词弹出快捷改写条", IsCheckable = true, IsChecked = true };
             _selBarMenuItem.Click += (s, e) => { if (MenuAction != null) MenuAction("toggle_selbar"); };
             cm.Items.Add(_selBarMenuItem);
             _anchorMenuItem = new MenuItem { Header = "📌 停靠在编辑区右上角（紧邻回复）", IsCheckable = true, IsChecked = true };
@@ -334,6 +338,11 @@ namespace MailPolishDesktop
             addItem("🎨 切换浅色 / 深色模式", "theme");
             addItem("✕ 隐藏当前会话（托盘或 Ctrl+Shift+M 找回）", "hide");
             _pillBorder.ContextMenu = cm;
+        }
+
+        public void SetPrePolishChecked(bool enabled)
+        {
+            if (_prePolishMenuItem != null) _prePolishMenuItem.IsChecked = enabled;
         }
 
         public void SetSelectionBarChecked(bool enabled)
@@ -371,10 +380,10 @@ namespace MailPolishDesktop
                 _spinArc.Visibility = Visibility.Visible;
                 _centerText.Text = "·";
                 _centerText.Foreground = _theme.Primary;
-                _issueHintText.Text = "检查中";
+                _issueHintText.Text = "预润色";
                 _issueHintText.Visibility = Visibility.Visible;
                 StartSpin();
-                ToolTip = "MailPolish · DeepSeek Flash 正在静默检查…";
+                ToolTip = "MailPolish · DeepSeek Flash 正在后台极速预润色…";
             }
             else
             {

@@ -54,11 +54,19 @@ namespace MailPolishDesktop
             public RECT rcCaret;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct LASTINPUTINFO
+        {
+            public uint cbSize;
+            public uint dwTime;
+        }
+
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+        [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
         [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -79,8 +87,10 @@ namespace MailPolishDesktop
         public const int GWL_EXSTYLE = -20;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const int WS_EX_NOACTIVATE = 0x08000000;
+        public const uint MOD_ALT = 0x0001;
         public const uint MOD_CONTROL = 0x0002;
         public const uint MOD_SHIFT = 0x0004;
+        public const uint VK_RETURN = 0x0D;
         public const uint VK_M = 0x4D;
         public const int WM_HOTKEY = 0x0312;
 
@@ -128,15 +138,43 @@ namespace MailPolishDesktop
         public const uint INPUT_KEYBOARD = 1;
         public const uint KEYEVENTF_KEYUP = 0x0002;
         public const ushort VK_CONTROL = 0x11;
+        public const ushort VK_MENU = 0x12;
+        public const ushort VK_LMENU = 0xA4;
+        public const ushort VK_RMENU = 0xA5;
         public const ushort VK_V = 0x56;
+
+        public static uint GetLastInputTick()
+        {
+            var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+            return GetLastInputInfo(ref lii) ? lii.dwTime : 0;
+        }
+
+        public static bool IsAltOrCtrlDown()
+        {
+            return (GetAsyncKeyState(VK_MENU) & 0x8000) != 0
+                || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        }
 
         public static bool SendCtrlV()
         {
-            var inputs = new INPUT[4];
-            inputs[0] = MakeKey(VK_CONTROL, 0);
-            inputs[1] = MakeKey(VK_V, 0);
-            inputs[2] = MakeKey(VK_V, KEYEVENTF_KEYUP);
-            inputs[3] = MakeKey(VK_CONTROL, KEYEVENTF_KEYUP);
+            // 若用户刚刚通过 Alt+Enter 触发替换，短暂等待 Alt 抬起并显式释放，防止变成 Ctrl+Alt+V
+            for (int i = 0; i < 8; i++)
+            {
+                if ((GetAsyncKeyState(VK_MENU) & 0x8000) == 0) break;
+                System.Threading.Thread.Sleep(20);
+            }
+            var list = new System.Collections.Generic.List<INPUT>();
+            if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)
+            {
+                list.Add(MakeKey(VK_LMENU, KEYEVENTF_KEYUP));
+                list.Add(MakeKey(VK_RMENU, KEYEVENTF_KEYUP));
+                list.Add(MakeKey(VK_MENU, KEYEVENTF_KEYUP));
+            }
+            list.Add(MakeKey(VK_CONTROL, 0));
+            list.Add(MakeKey(VK_V, 0));
+            list.Add(MakeKey(VK_V, KEYEVENTF_KEYUP));
+            list.Add(MakeKey(VK_CONTROL, KEYEVENTF_KEYUP));
+            var inputs = list.ToArray();
             uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
             return sent == inputs.Length;
         }
@@ -750,8 +788,28 @@ namespace MailPolishDesktop
                 string raw = (string)(doc.Content.Text ?? "");
                 var parts = TextUtil.SplitEmail(raw);
                 string mine = parts.Mine;
+                string bodyNoSig = TextUtil.StripSignature(mine);
                 int sigIdx = TextUtil.FindSignatureStart(mine);
 
+                // 优先精确锁定「用户回复正文本身」的首尾范围 [rHead.Start, rTail.End]：
+                // 绝不触碰回复之后的空行、签名上方的横线分割线（____ / <hr> / 段落边框）、签名及下方历史邮件！
+                dynamic replaceRange = null;
+                if (!string.IsNullOrWhiteSpace(bodyNoSig))
+                {
+                    int mineScopeEnd = Math.Min((int)doc.Content.End, parts.MineEndOffset + 40);
+                    dynamic mineScope = doc.Range(0, Math.Max(0, mineScopeEnd));
+                    replaceRange = FindSpanInWord(doc, mineScope, bodyNoSig);
+                }
+
+                if (replaceRange != null)
+                {
+                    StartUndo(wordApp, "MailPolish 整封改写");
+                    try { replaceRange.Text = cleanWord; }
+                    finally { EndUndo(wordApp); }
+                    return new ReplaceOutcome { Ok = true, Message = "已替换回复正文（分割线、签名与历史邮件原样保留，Ctrl+Z 可撤销）" };
+                }
+
+                // 兜底：若正文为空或首尾定位失败，退回到签名前边界（含分割线之前）
                 int targetEnd = -1;
                 if (sigIdx >= 0)
                 {
@@ -772,7 +830,6 @@ namespace MailPolishDesktop
                     }
                 }
 
-                dynamic replaceRange;
                 bool appendBlankLine = false;
                 if (targetEnd > 0)
                 {
@@ -886,6 +943,17 @@ namespace MailPolishDesktop
                         {
                             string target = wholeDraft ? (_cached.BodyNoSignature ?? "") : (original ?? "");
                             var found = FindRangeInUia(tp, target);
+                            if (found == null && wholeDraft)
+                            {
+                                try
+                                {
+                                    string liveFull = tp.DocumentRange.GetText(16000) ?? "";
+                                    string liveBody = TextUtil.StripSignature(TextUtil.SplitEmail(liveFull).Mine);
+                                    if (!string.IsNullOrWhiteSpace(liveBody))
+                                        found = FindRangeInUia(tp, liveBody);
+                                }
+                                catch { }
+                            }
                             if (found != null)
                             {
                                 found.Select();
@@ -1039,10 +1107,10 @@ namespace MailPolishDesktop
                 f.ClearFormatting(); f.Forward = true; f.Wrap = 0; f.MatchCase = false; f.MatchWholeWord = false; f.MatchWildcards = false;
                 f.Text = clean.Replace("\n", "^p");
                 if ((bool)f.Execute()) return r;
-                f.Text = clean.Replace("'", "’").Replace("\n", "^p");
                 r = doc.Range(scopeRange.Start, scopeRange.End);
                 f = r.Find;
-                f.ClearFormatting(); f.Forward = true; f.Wrap = 0; f.MatchCase = false; f.MatchWildcards = false;
+                f.ClearFormatting(); f.Forward = true; f.Wrap = 0; f.MatchCase = false; f.MatchWholeWord = false; f.MatchWildcards = false;
+                f.Text = clean.Replace("'", "’").Replace("\n", "^p");
                 if ((bool)f.Execute()) return r;
                 return null;
             }
@@ -1053,6 +1121,34 @@ namespace MailPolishDesktop
             if (rHead == null) return null;
             dynamic restScope = doc.Range(rHead.Start, scopeRange.End);
             dynamic rTail = FindRangeInWord(doc, restScope, tail);
+            if (rTail == null || (int)rTail.End < (int)rHead.Start) return null;
+            return doc.Range(rHead.Start, rTail.End);
+        }
+
+        /// <summary>
+        /// 精确锁定多行/单行回复正文本身的首尾 Range，完全保留末尾空行、分割线（____ / <hr> / 段落边框）和签名。
+        /// </summary>
+        private static dynamic FindSpanInWord(dynamic doc, dynamic scopeRange, string bodyText)
+        {
+            string clean = TextUtil.ToLF(bodyText).Trim();
+            if (clean.Length == 0) return null;
+            var lines = clean.Split('\n');
+            string first = "";
+            string last = "";
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string t = lines[i].Trim();
+                if (t.Length > 0) { if (first.Length == 0) first = t; last = t; }
+            }
+            if (first.Length == 0) return null;
+            if (first == last) return FindRangeInWord(doc, scopeRange, first);
+
+            string headAnchor = first.Length > 100 ? first.Substring(0, 100) : first;
+            string tailAnchor = last.Length > 100 ? last.Substring(last.Length - 100) : last;
+            dynamic rHead = FindRangeInWord(doc, scopeRange, headAnchor);
+            if (rHead == null) return null;
+            dynamic afterHead = doc.Range(rHead.Start, scopeRange.End);
+            dynamic rTail = FindRangeInWord(doc, afterHead, tailAnchor);
             if (rTail == null || (int)rTail.End < (int)rHead.Start) return null;
             return doc.Range(rHead.Start, rTail.End);
         }

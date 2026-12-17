@@ -1,18 +1,21 @@
 # MailPolish Desktop · Windows 桌面版 Outlook 润色助手
 
-参考 **Grammarly Desktop + Notion AI / Apple Writing Tools** 成熟桌面交互范式，专为 **Windows 桌面版 Outlook**（完整支持 Classic Outlook `OUTLOOK.EXE` COM 原地替换与原生 `Ctrl+Z` 撤销，兼容 New Outlook `olk.exe`）打造的零打扰邮件润色伴侣。
+参考 **Superhuman Auto-Draft + Cursor 键盘流 + Grammarly / Apple Writing Tools** 桌面交互范式，专为 **Windows 桌面版 Outlook**（完整支持 Classic Outlook `OUTLOOK.EXE` COM 原地替换与 New Outlook `olk.exe` UIA 原地替换，均支持原生 `Ctrl+Z` 撤销，**严格保留签名及上方横线分割线**）打造的零打扰外贸/供应链邮件润色伴侣。
 
-## 核心人机交互设计（零闪烁、零遮挡、零卡顿）
+## 核心人机交互设计（0–1 步完成，手不离键盘）
 
-1. **右下角静稳停靠胶囊（Grammarly 范式）**
-   - 稳稳固定在 Outlook 编辑区右下角，**打字全程纹丝不动、零闪烁、绝不遮挡文字**；平时仅占一个轻量圆角徽章，有建议时安静显示「`2 处建议`」；鼠标悬停才舒展「`✨ 改写`」「`中→英`」两个快捷入口。
-2. **划词松手快捷条（Notion AI / Apple Writing Tools 范式）**
-   - 打字期间绝不出现；当你用鼠标划选一段想润色的英文并松手时，选区正上方自动浮现不抢焦点的轻量工具条（`✨ 3方向改写` · `商务地道` · `委婉` · `精简` · `纠错`），点一下立即调用 DeepSeek Flash 出结果。
-3. **精简聚焦的浮窗卡片 + 自动收起**
-   - 把场景/力度收拢到单行工具栏，70%+ 空间留给改写成品；支持 **`Esc` 键** 或 **点击外部** 秒速收起；点「一键替换」写入 Outlook（自动保留签名/图片/历史邮件，原生 `Ctrl+Z` 可撤销）后**自动关闭浮窗并把焦点交还 Outlook**。
-4. **高性能低占用**
-   - 打字期间零 Outlook COM 调用，进程名/窗口句柄/COM 实例全缓存 + `BitmapCache(2.0)` 硬件阴影缓存。
+1. **停顿自动预润色 + `Alt+Enter` 零点击采纳（Superhuman / Cursor 范式）**
+   - 写完英文草稿——甚至**直接在 Outlook 里打一段中文要点**——停手约 1.8 秒，DeepSeek Flash 在后台极速预生成一版地道外贸英文，在编辑区右上角轻柔浮现微卡片（不抢焦点、不遮左侧正文）：
+     - **0 次鼠标点击**：直接按 **`Alt + Enter`** 瞬间原地替换（**仅在 Outlook 前台且预润色卡可见时动态注册，离开立刻释放，绝不与 Excel / 资源管理器冲突**）；
+     - **或 1 次轻点**：直接点击卡片任意英文区域，0 等待替换；
+     - **不需要就继续打字**：0 点击，卡片自动消失；若你的英文已经足够地道，全程静默不弹窗。
+2. **右上角静稳停靠胶囊 + 键盘快选 `Alt+1 / 2 / 3`**
+   - 固定停靠在编辑区右上角空白处，打字全程纹丝不动；点击 `✨ 润色` 或按 **`Ctrl + Shift + M`** 无需全选正文即可直接生成 3 个外贸专业方向，在面板里直接按 **`Alt + 1 / 2 / 3`** 零点击应用并自动关闭浮窗、把焦点交还 Outlook。
+3. **签名与分割线零损伤**
+   - 替换时严格锁定回复正文本身的首尾字符区间，完全不触碰回复下方的空行、`____` / `----` / `<hr>` 分割线、个人签名以及历史往来邮件。
+4. **划词松手快捷条 + 极低开销**
+   - 划选单句松手即在选区上方出现轻量快捷条；打字期间零 Outlook COM 调用，进程/窗口/COM 全缓存 + `BitmapCache(2.0)` 硬件加速。
 
 ## 编译与运行
 
-在 Windows 上运行 `build.bat`（基于系统自带 `.NET Framework 4.8`，约 1 秒编出单文件 `bin\MailPolishDesktop.exe`，零外部依赖），双击运行即可。快捷键 **`Ctrl + Shift + M`** 随时唤出/收起。
+在 Windows 上运行 `build.bat`（基于系统自带 `.NET Framework 4.8`，约 1 秒编出单文件 `bin\MailPolishDesktop.exe`，零外部依赖），双击运行即可。快捷键：**`Alt + Enter`**（采纳预润色）、**`Ctrl + Shift + M`**（3 方向对比）、**`Alt + 1/2/3`**（面板内秒选版本）。
