@@ -22,8 +22,10 @@ namespace MailPolishDesktop
         private Border _warnBanner;
         private TextBlock _warnText;
         private QuickPolishResult _current;
+        private Point _anchorScreenPx;
 
         public QuickPolishResult CurrentResult { get { return _current; } }
+        public Point AnchorScreenPx { get { return _anchorScreenPx; } }
 
         public event Action<QuickPolishResult> AcceptClicked;
         public event Action ExpandMultiClicked;
@@ -251,10 +253,69 @@ namespace MailPolishDesktop
 
             Left = left;
             Top = top;
+            _anchorScreenPx = new Point((left + w * 0.5) * scale, top * scale);
             _cardBorder.BeginAnimation(OpacityProperty, null);
             _cardBorder.Opacity = 0;
             if (!IsVisible) Show();
             _cardBorder.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150)));
+        }
+
+        /// <summary>
+        /// 鼠标悬停选区 0.6s 触发时：紧贴选区首行正上方（或下方）弹出预润色微卡片，不遮挡选中文字
+        /// </summary>
+        public void ShowNearSelection(Rect selBoundsScreenPx, Point fallbackMousePx, QuickPolishResult res)
+        {
+            if (res == null || !res.Changed) return;
+            Populate(res);
+            int len = (res.Polished ?? "").Length;
+            Width = len > 240 ? 440 : (len > 120 ? 388 : 356);
+            UpdateLayout();
+
+            double scale = ThemeColors.GetDpiScale(this);
+            Point refPt = (!selBoundsScreenPx.IsEmpty && selBoundsScreenPx.Height > 0)
+                ? new Point(selBoundsScreenPx.Left + selBoundsScreenPx.Width * 0.5, selBoundsScreenPx.Top)
+                : fallbackMousePx;
+            _anchorScreenPx = refPt;
+
+            var scr = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)refPt.X, (int)refPt.Y));
+            double waL = scr.WorkingArea.Left / scale;
+            double waT = scr.WorkingArea.Top / scale;
+            double waR = scr.WorkingArea.Right / scale;
+            double waB = scr.WorkingArea.Bottom / scale;
+
+            double w = ActualWidth > 100 ? ActualWidth : Width;
+            double h = ActualHeight > 40 ? ActualHeight : 120;
+
+            double left;
+            double top;
+            if (!selBoundsScreenPx.IsEmpty && selBoundsScreenPx.Height > 0)
+            {
+                double selL = selBoundsScreenPx.Left / scale;
+                double selR = selBoundsScreenPx.Right / scale;
+                double selT = selBoundsScreenPx.Top / scale;
+                double selB = selBoundsScreenPx.Bottom / scale;
+                double mx = fallbackMousePx.X / scale;
+
+                double desiredLeft = (selR - selL) > w
+                    ? Math.Max(selL, Math.Min(selR - w, mx - w * 0.45))
+                    : ((selL + selR) * 0.5 - w * 0.5);
+                left = Math.Max(waL + 8, Math.Min(waR - w - 8, desiredLeft));
+                top = selT - h - 10;
+                if (top < waT + 8) top = Math.Min(waB - h - 8, selB + 10);
+            }
+            else
+            {
+                left = Math.Max(waL + 8, Math.Min(waR - w - 8, fallbackMousePx.X / scale - w * 0.45));
+                top = fallbackMousePx.Y / scale - h - 14;
+                if (top < waT + 8) top = Math.Min(waB - h - 8, fallbackMousePx.Y / scale + 18);
+            }
+
+            Left = left;
+            Top = top;
+            _cardBorder.BeginAnimation(OpacityProperty, null);
+            _cardBorder.Opacity = 0;
+            if (!IsVisible) Show();
+            _cardBorder.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)));
         }
     }
 }

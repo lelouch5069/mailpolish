@@ -88,6 +88,8 @@ namespace MailPolishDesktop
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
         [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool AddClipboardFormatListener(IntPtr hwnd);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
         public const int VK_LBUTTON = 0x01;
         public const int VK_ESCAPE = 0x1B;
@@ -95,6 +97,11 @@ namespace MailPolishDesktop
         public static bool IsEscapeDownOrPressed()
         {
             return (GetAsyncKeyState(VK_ESCAPE) & 0x8001) != 0;
+        }
+
+        public static bool IsCtrlDown()
+        {
+            return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         }
 
         public const int GWL_EXSTYLE = -20;
@@ -105,7 +112,9 @@ namespace MailPolishDesktop
         public const uint MOD_SHIFT = 0x0004;
         public const uint VK_RETURN = 0x0D;
         public const uint VK_M = 0x4D;
+        public const uint VK_OEM_3 = 0xC0; // Esc 下方波浪键 ` (~)
         public const int WM_HOTKEY = 0x0312;
+        public const int WM_CLIPBOARDUPDATE = 0x031D;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct MOUSEINPUT
@@ -244,6 +253,7 @@ namespace MailPolishDesktop
         private IntPtr _verifiedEditorHwnd = IntPtr.Zero;
         private AutomationElement _cachedNewEditorEl = null;
         private OutlookSnapshot _cached;
+        public DateTime LastInternalClipboardWriteUtc = DateTime.MinValue;
 
         public OutlookSnapshot LastSnapshot { get { return _cached; } }
 
@@ -970,6 +980,40 @@ namespace MailPolishDesktop
             }
         }
 
+        /// <summary>
+        /// 仅替换当前选中的文字片段（若选区已丢失则精确回退匹配 expectedOriginal，绝不覆盖整封邮件）
+        /// </summary>
+        public ReplaceOutcome ReplaceSelectionOrOriginal(string expectedOriginal, string replacement)
+        {
+            if (string.IsNullOrWhiteSpace(replacement))
+                return new ReplaceOutcome { Ok = false, Message = "替换内容为空。" };
+
+            if (_cached != null && _cached.HostKind == "new")
+                return ReplaceInNewOutlook(expectedOriginal, replacement, false, false);
+
+            dynamic doc;
+            string subject, docKey;
+            if (!TryGetActiveWordEditor(out doc, out subject, out docKey))
+                return new ReplaceOutcome { Ok = false, Message = "未检测到正在编辑的 Outlook 邮件，请点复制粘贴。" };
+
+            try
+            {
+                dynamic wordApp = doc.Application;
+                string cleanWord = TextUtil.ToLF(replacement).Trim().Replace("\n", "\r");
+                dynamic sel = wordApp.Selection;
+                if (sel != null && (int)sel.End > (int)sel.Start)
+                {
+                    StartUndo(wordApp, "MailPolish 划词改写");
+                    try { sel.Text = cleanWord; }
+                    finally { EndUndo(wordApp); }
+                    return new ReplaceOutcome { Ok = true, Message = "已替换选中内容（Ctrl+Z 可撤销）" };
+                }
+            }
+            catch { }
+
+            return ReplaceSentence(expectedOriginal, replacement);
+        }
+
         public ReplaceOutcome InsertAtCursor(string text)
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -1096,6 +1140,7 @@ namespace MailPolishDesktop
                 catch { }
 
                 string cleanRepl = TextUtil.ToLF(replacement).Trim().Replace("\n", "\r\n");
+                LastInternalClipboardWriteUtc = DateTime.UtcNow;
                 Clipboard.SetText(cleanRepl);
                 System.Threading.Thread.Sleep(35);
 
@@ -1109,7 +1154,7 @@ namespace MailPolishDesktop
                     var disp = Application.Current != null ? Application.Current.Dispatcher : null;
                     System.Threading.Tasks.Task.Delay(300).ContinueWith(_ =>
                     {
-                        if (disp != null) disp.BeginInvoke((Action)(() => { try { Clipboard.SetText(restoreText); } catch { } }));
+                        if (disp != null) disp.BeginInvoke((Action)(() => { try { LastInternalClipboardWriteUtc = DateTime.UtcNow; Clipboard.SetText(restoreText); } catch { } }));
                     });
                 }
 

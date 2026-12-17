@@ -94,6 +94,7 @@ namespace MailPolishDesktop
     public class QuickPolishResult
     {
         public bool Changed;
+        public bool IsSelectionMode;
         public string Original;
         public string Polished;
         public List<string> Warnings = new List<string>();

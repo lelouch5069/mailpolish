@@ -29,6 +29,8 @@ namespace MailPolishDesktop
         private CheckBox _liveCheck;
         private CheckBox _autoPrePolishCheck;
         private CheckBox _selBarCheck;
+        private CheckBox _selHoverCheck;
+        private CheckBox _doubleCopyCheck;
         private CheckBox _alwaysOrbCheck;
         private CheckBox _autoStartCheck;
 
@@ -147,12 +149,16 @@ namespace MailPolishDesktop
 
             // 卡片 3：悬浮与习惯
             var g3 = MakeGroup("悬浮助手与使用习惯");
-            _autoPrePolishCheck = new CheckBox { Content = "写完停顿后静默预润色回复（按 Alt+Enter 或单击预览卡零等待替换，支持中/英文）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
-            _selBarCheck = new CheckBox { Content = "划词选中邮件文字后，在上方弹出快捷改写条（打字时完全隐藏不打扰）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
+            _autoPrePolishCheck = new CheckBox { Content = "写完停顿后静默预润色整段回复（按 Alt+Enter 零点击替换，支持中/英文）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
+            _selHoverCheck = new CheckBox { Content = "纯鼠标模式：鼠标悬停在选中文字上满 0.6 秒自动弹出修改建议卡", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
+            _doubleCopyCheck = new CheckBox { Content = "DeepL 风格：选中文字后 0.5 秒内连按两下 Ctrl+C+C 直接弹出改写", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
+            _selBarCheck = new CheckBox { Content = "划词选中邮件文字后，在选区正上方弹出快捷改写条", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
             _liveCheck = new CheckBox { Content = "关闭自动预润色时，仅在右上角徽标静默提示语法建议", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
             _alwaysOrbCheck = new CheckBox { Content = "未打开 Outlook 时也保留角落助手（方便随时唤出改写/中文直写）", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 6) };
             _autoStartCheck = new CheckBox { Content = "随 Windows 开机自动启动", Foreground = _theme.Text, Margin = new Thickness(0, 0, 0, 10) };
             g3.Children.Add(_autoPrePolishCheck);
+            g3.Children.Add(_selHoverCheck);
+            g3.Children.Add(_doubleCopyCheck);
             g3.Children.Add(_selBarCheck);
             g3.Children.Add(_liveCheck);
             g3.Children.Add(_alwaysOrbCheck);
@@ -222,7 +228,7 @@ namespace MailPolishDesktop
                 Padding = new Thickness(18, 10, 18, 10)
             };
             var footRow = new DockPanel();
-            var hint = new TextBlock { Text = "快捷键 Ctrl+Shift+M 随时唤出浮窗", FontSize = 11.5, Foreground = _theme.Muted, VerticalAlignment = VerticalAlignment.Center };
+            var hint = new TextBlock { Text = "快捷键：Alt+` 选中直出 · Ctrl+C+C · Ctrl+Shift+M", FontSize = 11.2, Foreground = _theme.Muted, VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(hint, Dock.Left);
             var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             var btnCancel = MakeButton("取消", false);
@@ -351,6 +357,8 @@ namespace MailPolishDesktop
             SelectByTag(_pauseCombo, _settings.PauseMs);
             _capBox.Text = _settings.DailyCap.ToString();
             _autoPrePolishCheck.IsChecked = _settings.AutoPrePolish;
+            _selHoverCheck.IsChecked = _settings.SelectionHoverAutoPolish;
+            _doubleCopyCheck.IsChecked = _settings.DoubleCopyTrigger;
             _selBarCheck.IsChecked = _settings.SelectionBarEnabled;
             _liveCheck.IsChecked = _settings.LiveEnabled;
             _alwaysOrbCheck.IsChecked = _settings.AlwaysShowOrb;
@@ -386,6 +394,8 @@ namespace MailPolishDesktop
                 Theme = (((ComboBoxItem)_themeCombo.SelectedItem).Tag ?? "light").ToString(),
                 PauseMs = int.Parse((((ComboBoxItem)_pauseCombo.SelectedItem).Tag ?? 1800).ToString()),
                 AutoPrePolish = _autoPrePolishCheck.IsChecked == true,
+                SelectionHoverAutoPolish = _selHoverCheck.IsChecked == true,
+                DoubleCopyTrigger = _doubleCopyCheck.IsChecked == true,
                 SelectionBarEnabled = _selBarCheck.IsChecked == true,
                 LiveEnabled = _liveCheck.IsChecked == true,
                 AlwaysShowOrb = _alwaysOrbCheck.IsChecked == true,

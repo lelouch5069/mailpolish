@@ -20,7 +20,9 @@ namespace MailPolishDesktop
         public int DailyCap = 500;
         public string Theme = "light"; // light | dark
         public bool AlwaysShowOrb = false;
-        public bool SelectionBarEnabled = true; // 划词选中后在上方显示轻量快捷条
+        public bool SelectionBarEnabled = true;      // 划词选中后在上方显示轻量快捷条
+        public bool SelectionHoverAutoPolish = true; // 鼠标停在选中文字上满 0.6 秒自动弹出修改建议
+        public bool DoubleCopyTrigger = true;        // DeepL 风格：选中后连按两下 Ctrl+C+C 直接弹出改写
         public string LastDirection = "multi";
         public string LastScenario = "auto";
         public string LastStrength = "deep";

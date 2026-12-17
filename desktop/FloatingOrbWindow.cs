@@ -37,6 +37,7 @@ namespace MailPolishDesktop
         private readonly Border _divider;
         private Storyboard _spinStory;
         private MenuItem _prePolishMenuItem;
+        private MenuItem _selHoverMenuItem;
         private MenuItem _selBarMenuItem;
         private MenuItem _anchorMenuItem;
 
@@ -328,6 +329,9 @@ namespace MailPolishDesktop
             _prePolishMenuItem = new MenuItem { Header = "⚡ 停顿自动预润色（Alt+Enter 一键采纳）", IsCheckable = true, IsChecked = true };
             _prePolishMenuItem.Click += (s, e) => { if (MenuAction != null) MenuAction("toggle_prepolish"); };
             cm.Items.Add(_prePolishMenuItem);
+            _selHoverMenuItem = new MenuItem { Header = "🖱 悬停选区 0.6s 自动出修改建议", IsCheckable = true, IsChecked = true };
+            _selHoverMenuItem.Click += (s, e) => { if (MenuAction != null) MenuAction("toggle_selhover"); };
+            cm.Items.Add(_selHoverMenuItem);
             _selBarMenuItem = new MenuItem { Header = "✂ 划词弹出快捷改写条", IsCheckable = true, IsChecked = true };
             _selBarMenuItem.Click += (s, e) => { if (MenuAction != null) MenuAction("toggle_selbar"); };
             cm.Items.Add(_selBarMenuItem);
@@ -343,6 +347,11 @@ namespace MailPolishDesktop
         public void SetPrePolishChecked(bool enabled)
         {
             if (_prePolishMenuItem != null) _prePolishMenuItem.IsChecked = enabled;
+        }
+
+        public void SetSelectionHoverChecked(bool enabled)
+        {
+            if (_selHoverMenuItem != null) _selHoverMenuItem.IsChecked = enabled;
         }
 
         public void SetSelectionBarChecked(bool enabled)
