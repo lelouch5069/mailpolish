@@ -433,8 +433,17 @@ namespace MailPolishDesktop
             var now = DateTime.UtcNow;
             if ((now - _bridge.LastInternalClipboardWriteUtc).TotalMilliseconds < 650) return;
 
+            // 1) 必须处于 Outlook 写信前台（网页复制时绝不记录），且确实按下了 Ctrl+C（排除 Ctrl+V 粘贴与系统格式渲染事件）
+            bool cEdge;
+            bool isCtrlC = NativeWin32.SampleCtrlCPressed(out cEdge);
             var snap = _bridge.Poll(false);
-            if (snap == null || !snap.IsCompose || _bridge.IsOwnWindowForeground()) return;
+            if (snap == null || !snap.IsCompose || _bridge.IsOwnWindowForeground())
+            {
+                _lastCopyAt = DateTime.MinValue;
+                _lastCopyText = "";
+                return;
+            }
+            if (!isCtrlC) return;
 
             string clipText = "";
             for (int attempt = 0; attempt < 2; attempt++)
@@ -450,17 +459,30 @@ namespace MailPolishDesktop
 
             if (clipText.Length < 3 || clipText.Length > 2000) return;
 
+            double elapsedMs = (now - _lastCopyAt).TotalMilliseconds;
+            // 2) 必须间隔 75ms–550ms（屏蔽单次 Ctrl+C 触发多条剪贴板格式更新的误判，同时兼容第三方热键工具）
             bool isDoubleCopy = !string.IsNullOrEmpty(_lastCopyText)
                 && clipText == _lastCopyText
-                && (now - _lastCopyAt).TotalMilliseconds <= 550;
+                && elapsedMs >= 75
+                && elapsedMs <= 550;
 
             if (isDoubleCopy)
             {
+                // 3) 二次核对：剪贴板文字必须与 Outlook 当前选中文字一致（从网页复制后粘贴进邮件绝不误触发！）
+                var selInfo = _bridge.ReadCurrentSelectionQuick();
+                if (selInfo == null || string.IsNullOrWhiteSpace(selInfo.Text)
+                    || TextUtil.Normalize(selInfo.Text) != TextUtil.Normalize(clipText))
+                {
+                    _lastCopyAt = DateTime.MinValue;
+                    _lastCopyText = "";
+                    return;
+                }
+
                 _lastCopyAt = DateTime.MinValue;
                 _lastCopyText = "";
                 TriggerQuickSelectionOrDraft(clipText);
             }
-            else
+            else if (elapsedMs >= 75 || string.IsNullOrEmpty(_lastCopyText) || clipText != _lastCopyText)
             {
                 _lastCopyAt = now;
                 _lastCopyText = clipText;

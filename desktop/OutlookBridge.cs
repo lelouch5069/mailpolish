@@ -93,6 +93,7 @@ namespace MailPolishDesktop
 
         public const int VK_LBUTTON = 0x01;
         public const int VK_ESCAPE = 0x1B;
+        public const int VK_C_KEY = 0x43;
 
         public static bool IsEscapeDownOrPressed()
         {
@@ -102,6 +103,19 @@ namespace MailPolishDesktop
         public static bool IsCtrlDown()
         {
             return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        }
+
+        /// <summary>
+        /// 检测是否真实按下了 Ctrl+C（排除 Ctrl+V 粘贴以及网页复制/系统剪贴板历史延迟渲染事件）
+        /// </summary>
+        public static bool SampleCtrlCPressed(out bool cPressedSinceLast)
+        {
+            bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            bool vDown = (GetAsyncKeyState(VK_V) & 0x8000) != 0;
+            short cState = GetAsyncKeyState(VK_C_KEY);
+            cPressedSinceLast = (cState & 0x0001) != 0;
+            bool cDownOrPressed = (cState & 0x8001) != 0;
+            return ctrl && !vDown && cDownOrPressed;
         }
 
         public const int GWL_EXSTYLE = -20;
