@@ -133,7 +133,9 @@ namespace MailPolishDesktop
         {
             string s = ToLF(mine);
             int sig = FindSignatureStart(s);
-            return sig >= 0 ? s.Substring(0, sig).TrimEnd() : s.TrimEnd();
+            string body = sig >= 0 ? s.Substring(0, sig) : s;
+            body = Regex.Replace(body, @"(?:\n[ \t]*_{4,}[ \t]*)+[\s]*$", "");
+            return body.TrimEnd();
         }
 
         private static bool LooksLikeSentence(string line)

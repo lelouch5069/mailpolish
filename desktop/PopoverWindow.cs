@@ -779,9 +779,8 @@ namespace MailPolishDesktop
             btnReplace.Margin = new Thickness(0, 0, 6, 0);
             btnReplace.Click += (s, e) =>
             {
-                var r = _bridge.ReplaceSentence(card.Original, targetText);
-                UpdateFooterStatus(r.Message);
-                if (r.Ok) { RemoveCheckCard(card); AutoCloseAfterReplace(); }
+                var r = RunReplaceSafely(() => _bridge.ReplaceSentence(card.Original, targetText));
+                if (r.Ok) RemoveCheckCard(card);
             };
             var btnDismiss = MakeGhostBtn("忽略");
             btnDismiss.Margin = new Thickness(0, 0, 4, 0);
@@ -811,9 +810,8 @@ namespace MailPolishDesktop
                 useBetter.Padding = new Thickness(10, 4, 10, 4);
                 useBetter.Click += (s, e) =>
                 {
-                    var r = _bridge.ReplaceSentence(card.Original, card.Better);
-                    UpdateFooterStatus(r.Message);
-                    if (r.Ok) { RemoveCheckCard(card); AutoCloseAfterReplace(); }
+                    var r = RunReplaceSafely(() => _bridge.ReplaceSentence(card.Original, card.Better));
+                    if (r.Ok) RemoveCheckCard(card);
                 };
                 var copyBetter = MakeGhostBtn("复制");
                 copyBetter.Margin = new Thickness(6, 0, 0, 0);
@@ -1090,11 +1088,9 @@ namespace MailPolishDesktop
                 applyBtn.Margin = new Thickness(0, 0, 5, 0);
                 applyBtn.Click += (s, e) =>
                 {
-                    ReplaceOutcome r = _lastRewriteFromChinese
+                    RunReplaceSafely(() => _lastRewriteFromChinese
                         ? _bridge.InsertAtCursor(v.Text)
-                        : _bridge.ReplaceSelectionOrDraft(v.Text, _rwPreferWhole);
-                    UpdateFooterStatus(r.Message);
-                    if (r.Ok) AutoCloseAfterReplace();
+                        : _bridge.ReplaceSelectionOrDraft(v.Text, _rwPreferWhole));
                 };
                 var copyBtn = MakeGhostBtn("复制");
                 copyBtn.Padding = new Thickness(7, 4, 7, 4);
@@ -1206,6 +1202,33 @@ namespace MailPolishDesktop
         }
 
         private static void CopySafe(string text) { try { Clipboard.SetText(text ?? ""); } catch { } }
+
+        private ReplaceOutcome RunReplaceSafely(Func<ReplaceOutcome> action)
+        {
+            bool isNew = _bridge.LastSnapshot != null && _bridge.LastSnapshot.HostKind == "new";
+            _suppressAutoHide = true;
+            if (isNew) Hide(); // 先隐藏浮窗，确保 New Outlook WebView2 完整拿到前台键盘焦点再执行粘贴
+            ReplaceOutcome r;
+            try
+            {
+                r = action();
+            }
+            finally
+            {
+                _suppressAutoHide = false;
+            }
+            UpdateFooterStatus(r.Message);
+            if (r.Ok)
+            {
+                AutoCloseAfterReplace();
+            }
+            else if (isNew)
+            {
+                Show();
+                Activate();
+            }
+            return r;
+        }
 
         private void AutoCloseAfterReplace()
         {

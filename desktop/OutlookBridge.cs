@@ -84,6 +84,75 @@ namespace MailPolishDesktop
         public const uint VK_M = 0x4D;
         public const int WM_HOTKEY = 0x0312;
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MOUSEINPUT
+        {
+            public int dx, dy;
+            public uint mouseData, dwFlags, time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct KEYBDINPUT
+        {
+            public ushort wVk, wScan;
+            public uint dwFlags, time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct HARDWAREINPUT
+        {
+            public uint uMsg;
+            public ushort wParamL, wParamH;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        public struct INPUTUNION
+        {
+            [FieldOffset(0)] public MOUSEINPUT mi;
+            [FieldOffset(0)] public KEYBDINPUT ki;
+            [FieldOffset(0)] public HARDWAREINPUT hi;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct INPUT
+        {
+            public uint type;
+            public INPUTUNION u;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        public const uint INPUT_KEYBOARD = 1;
+        public const uint KEYEVENTF_KEYUP = 0x0002;
+        public const ushort VK_CONTROL = 0x11;
+        public const ushort VK_V = 0x56;
+
+        public static bool SendCtrlV()
+        {
+            var inputs = new INPUT[4];
+            inputs[0] = MakeKey(VK_CONTROL, 0);
+            inputs[1] = MakeKey(VK_V, 0);
+            inputs[2] = MakeKey(VK_V, KEYEVENTF_KEYUP);
+            inputs[3] = MakeKey(VK_CONTROL, KEYEVENTF_KEYUP);
+            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+            return sent == inputs.Length;
+        }
+
+        private static INPUT MakeKey(ushort vk, uint flags)
+        {
+            return new INPUT
+            {
+                type = INPUT_KEYBOARD,
+                u = new INPUTUNION
+                {
+                    ki = new KEYBDINPUT { wVk = vk, wScan = 0, dwFlags = flags, time = 0, dwExtraInfo = IntPtr.Zero }
+                }
+            };
+        }
+
         public static string GetWindowClass(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return "";
@@ -122,6 +191,7 @@ namespace MailPolishDesktop
         private dynamic _cachedOutlookApp = null;
         private bool _verifiedComposeForEditor = false;
         private IntPtr _verifiedEditorHwnd = IntPtr.Zero;
+        private AutomationElement _cachedNewEditorEl = null;
         private OutlookSnapshot _cached;
 
         public OutlookSnapshot LastSnapshot { get { return _cached; } }
@@ -524,6 +594,7 @@ namespace MailPolishDesktop
                 if (el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
                 {
                     var tp = (TextPattern)tpObj;
+                    _cachedNewEditorEl = el;
                     if (readContent || _cached == null)
                     {
                         try { full = tp.DocumentRange.GetText(16000) ?? ""; } catch { }
@@ -581,10 +652,18 @@ namespace MailPolishDesktop
             if (string.IsNullOrWhiteSpace(original) || string.IsNullOrWhiteSpace(replacement))
                 return new ReplaceOutcome { Ok = false, Message = "没有可替换的文字。" };
 
+            // 严格按当前绑定的宿主路由，避免 Classic Outlook 与 New Outlook 同时运行时写错窗口
+            if (_cached != null && _cached.HostKind == "new")
+                return ReplaceInNewOutlook(original, replacement, false, false);
+
             dynamic doc;
             string subject, docKey;
             if (!TryGetActiveWordEditor(out doc, out subject, out docKey))
+            {
+                if (_cached != null && _cached.TopHwnd != IntPtr.Zero && NativeWin32.GetProcessNameByPid(GetPid(_cached.TopHwnd)).Equals("olk", StringComparison.OrdinalIgnoreCase))
+                    return ReplaceInNewOutlook(original, replacement, false, false);
                 return new ReplaceOutcome { Ok = false, Message = "未检测到正在编辑的 Outlook 邮件，可点击复制粘贴。" };
+            }
 
             try
             {
@@ -631,6 +710,9 @@ namespace MailPolishDesktop
         {
             if (string.IsNullOrWhiteSpace(newText))
                 return new ReplaceOutcome { Ok = false, Message = "替换内容为空。" };
+
+            if (_cached != null && _cached.HostKind == "new")
+                return ReplaceInNewOutlook(preferWholeDraft ? _cached.BodyNoSignature : _cached.SelectedText, newText, preferWholeDraft, false);
 
             dynamic doc;
             string subject, docKey;
@@ -717,6 +799,9 @@ namespace MailPolishDesktop
             if (string.IsNullOrWhiteSpace(text))
                 return new ReplaceOutcome { Ok = false, Message = "内容为空。" };
 
+            if (_cached != null && _cached.HostKind == "new")
+                return ReplaceInNewOutlook("", text, false, true);
+
             dynamic doc;
             string subject, docKey;
             if (!TryGetActiveWordEditor(out doc, out subject, out docKey))
@@ -739,6 +824,183 @@ namespace MailPolishDesktop
             {
                 return new ReplaceOutcome { Ok = false, Message = "插入失败：" + ex.Message };
             }
+        }
+
+        private static uint GetPid(IntPtr hwnd)
+        {
+            uint pid;
+            NativeWin32.GetWindowThreadProcessId(hwnd, out pid);
+            return pid;
+        }
+
+        // ---------------------------------------------------------------------
+        // New Outlook（olk.exe / WebView2）原地替换：UIA TextPattern 定位选区 + 安全剪贴板 Ctrl+V
+        // ---------------------------------------------------------------------
+        private ReplaceOutcome ReplaceInNewOutlook(string original, string replacement, bool wholeDraft, bool isInsert)
+        {
+            if (_cached == null || _cached.TopHwnd == IntPtr.Zero || !NativeWin32.IsWindow(_cached.TopHwnd))
+                return new ReplaceOutcome { Ok = false, Message = "未检测到 New Outlook 窗口，请点复制粘贴。" };
+
+            try
+            {
+                // 1) 把焦点交还 New Outlook 编辑框
+                NativeWin32.SetForegroundWindow(_cached.TopHwnd);
+                try { if (_cachedNewEditorEl != null) _cachedNewEditorEl.SetFocus(); } catch { }
+                System.Threading.Thread.Sleep(75);
+
+                // 2) 通过 UIA TextPattern 确认或自动选中要替换的精确范围（保留签名与下方往来邮件）
+                if (!isInsert)
+                {
+                    TextPattern tp = TryGetNewOutlookTextPattern();
+                    if (tp != null)
+                    {
+                        bool selectionReady = false;
+                        try
+                        {
+                            var sels = tp.GetSelection();
+                            if (sels != null && sels.Length > 0)
+                            {
+                                string selTxt = (sels[0].GetText(6000) ?? "").Trim();
+                                if (!wholeDraft && selTxt.Length > 0)
+                                {
+                                    // 已有选区：若原文为空（划词改写）或与原文匹配，直接替换当前选区
+                                    if (string.IsNullOrWhiteSpace(original) || TextUtil.Normalize(selTxt) == TextUtil.Normalize(original))
+                                        selectionReady = true;
+                                }
+                            }
+                        }
+                        catch { }
+
+                        if (!selectionReady)
+                        {
+                            string target = wholeDraft ? (_cached.BodyNoSignature ?? "") : (original ?? "");
+                            var found = FindRangeInUia(tp, target);
+                            if (found != null)
+                            {
+                                found.Select();
+                                System.Threading.Thread.Sleep(55);
+                                selectionReady = true;
+                            }
+                            else if (!wholeDraft)
+                            {
+                                // 兜底：若用户仍保持着非空选区，直接替换该选区
+                                try
+                                {
+                                    var sels2 = tp.GetSelection();
+                                    if (sels2 != null && sels2.Length > 0 && !string.IsNullOrWhiteSpace(sels2[0].GetText(4000)))
+                                        selectionReady = true;
+                                }
+                                catch { }
+                            }
+                        }
+
+                        if (!selectionReady)
+                            return new ReplaceOutcome { Ok = false, Message = "请先在 New Outlook 中选中要替换的文字再点「替换」，或点「复制」粘贴。" };
+                    }
+                }
+
+                // 3) 安全写入剪贴板并发送 Ctrl+V（280ms 后异步恢复用户原有剪贴板）
+                bool hadPrevText = false;
+                string prevClip = null;
+                try
+                {
+                    if (Clipboard.ContainsText()) { prevClip = Clipboard.GetText(); hadPrevText = true; }
+                }
+                catch { }
+
+                string cleanRepl = TextUtil.ToLF(replacement).Trim().Replace("\n", "\r\n");
+                Clipboard.SetText(cleanRepl);
+                System.Threading.Thread.Sleep(35);
+
+                bool sent = NativeWin32.SendCtrlV();
+                if (!sent)
+                    return new ReplaceOutcome { Ok = false, Message = "发送粘贴指令失败，已复制到剪贴板，请直接按 Ctrl+V。" };
+
+                if (hadPrevText && prevClip != null)
+                {
+                    string restoreText = prevClip;
+                    var disp = Application.Current != null ? Application.Current.Dispatcher : null;
+                    System.Threading.Tasks.Task.Delay(300).ContinueWith(_ =>
+                    {
+                        if (disp != null) disp.BeginInvoke((Action)(() => { try { Clipboard.SetText(restoreText); } catch { } }));
+                    });
+                }
+
+                return new ReplaceOutcome { Ok = true, Message = "已替换（New Outlook 中按 Ctrl+Z 可撤销）" };
+            }
+            catch (Exception ex)
+            {
+                return new ReplaceOutcome { Ok = false, Message = "替换失败：" + ex.Message };
+            }
+        }
+
+        private TextPattern TryGetNewOutlookTextPattern()
+        {
+            object tpObj;
+            try
+            {
+                if (_cachedNewEditorEl != null && _cachedNewEditorEl.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
+                    return (TextPattern)tpObj;
+            }
+            catch { }
+            try
+            {
+                var fgEl = AutomationElement.FocusedElement;
+                if (fgEl != null && fgEl.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
+                {
+                    _cachedNewEditorEl = fgEl;
+                    return (TextPattern)tpObj;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static TextPatternRange FindRangeInUia(TextPattern tp, string target)
+        {
+            string clean = TextUtil.ToLF(target).Trim();
+            if (clean.Length == 0) return null;
+            try
+            {
+                var doc = tp.DocumentRange;
+                // 1) 单行或完整文本直接查找
+                var r = doc.FindText(clean, false, true);
+                if (r != null) return r;
+                // 弯引号兜底
+                if (clean.IndexOf('\'') >= 0)
+                {
+                    r = doc.FindText(clean.Replace("'", "’"), false, true);
+                    if (r != null) return r;
+                }
+                // 2) 多行或轻微空白差异：用首行与末行做锚点拼接范围
+                var lines = clean.Split('\n');
+                string first = "";
+                string last = "";
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string t = lines[i].Trim();
+                    if (t.Length > 0) { if (first.Length == 0) first = t; last = t; }
+                }
+                if (first.Length >= 4)
+                {
+                    string head = first.Length > 60 ? first.Substring(0, 60) : first;
+                    var rHead = doc.FindText(head, false, true);
+                    if (rHead != null)
+                    {
+                        if (first == last && first.Length <= 60) return rHead;
+                        string tail = last.Length > 60 ? last.Substring(last.Length - 60) : last;
+                        var rTail = doc.FindText(tail, false, true);
+                        if (rTail != null)
+                        {
+                            var span = rHead.Clone();
+                            span.MoveEndpointByRange(TextPatternRangeEndpoint.End, rTail, TextPatternRangeEndpoint.End);
+                            return span;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return null;
         }
 
         private static string FirstNonEmptyLine(string s)
